@@ -173,6 +173,30 @@ class KnowledgeBaseApiTests(unittest.TestCase):
         initialize(self.path)
         self.assertEqual(self.http('GET', f"/api/articles/{article['id']}", cookie=reader)[1]['title'], 'Пробний друк')
 
+    def test_bookmarks_are_private_persistent_and_hide_archived_articles(self):
+        reader = self.login('reader')
+        editor = self.login('editor')
+        path = '/api/articles/1/bookmark'
+        saved = '/api/articles?saved=1'
+        self.assertEqual(self.http('GET', saved, cookie=reader)[1], [])
+        self.assertEqual(self.http('PATCH', path, {'saved': True})[0], 401)
+        self.assertEqual(self.http('PATCH', path, {'saved': 'yes'}, reader)[0], 400)
+        self.assertEqual(self.http('PATCH', path, {'saved': True}, reader)[:2], (200, {'saved': True}))
+        self.assertEqual(self.http('PATCH', path, {'saved': True}, reader)[0], 200)
+        self.assertEqual(self.http('GET', saved, cookie=editor)[1], [])
+        self.assertFalse(self.http('GET', '/api/articles/1', cookie=editor)[1]['saved'])
+        reader = self.login('reader')
+        self.assertTrue(self.http('GET', '/api/articles/1', cookie=reader)[1]['saved'])
+        self.assertEqual([a['id'] for a in self.http('GET', saved, cookie=reader)[1]], [1])
+        self.assertEqual(self.http('GET', saved + '&q=not-matching', cookie=reader)[1], [])
+        self.assertEqual(self.http('PATCH', '/api/articles/1/archive', {'archived': True}, editor)[0], 200)
+        self.assertEqual(self.http('GET', saved, cookie=reader)[1], [])
+        self.assertEqual(self.http('PATCH', '/api/articles/1/archive', {'archived': False}, editor)[0], 200)
+        self.assertEqual([a['id'] for a in self.http('GET', saved, cookie=reader)[1]], [1])
+        self.assertEqual(self.http('PATCH', path, {'saved': False}, reader)[0], 200)
+        self.assertFalse(self.http('GET', '/api/articles/1', cookie=reader)[1]['saved'])
+        self.assertEqual(self.http('GET', saved, cookie=reader)[1], [])
+
     def test_personal_checklist_can_resume_and_is_bound_to_the_article_version(self):
         editor = self.login('editor')
         reader = self.login('reader')

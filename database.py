@@ -37,6 +37,12 @@ CREATE TABLE IF NOT EXISTS versions (
     user_id INTEGER NOT NULL REFERENCES users(id), created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (article_id, version)
 );
+CREATE TABLE IF NOT EXISTS bookmarks (
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    article_id INTEGER NOT NULL REFERENCES articles(id) ON DELETE CASCADE,
+    saved_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (user_id, article_id)
+);
 CREATE TABLE IF NOT EXISTS checklist_progress (
     user_id INTEGER NOT NULL REFERENCES users(id),
     article_id INTEGER NOT NULL,

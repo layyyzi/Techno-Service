@@ -342,7 +342,7 @@ class Handler(BaseHTTPRequestHandler):
                 archived = query.get('archived', ['0'])[0] == '1'
                 if archived and not can_edit:
                     raise ApiError(403, 'Архів доступний редактору й адміністратору.')
-                return 200, self.list_articles(db, query, archived), None
+                return 200, self.list_articles(db, query, archived, user['id']), None
             if method == 'POST':
                 self.require_editor(can_edit)
                 fields = self.article_fields(data)
@@ -351,7 +351,7 @@ class Handler(BaseHTTPRequestHandler):
                 save_version(db, row.lastrowid, user['id'])
                 return 201, self.get_article(db, row.lastrowid, can_edit), None
 
-        article_route = re.fullmatch(r'/api/articles/(\d{1,15})(?:/(versions|archive|reports|checklist))?', path)
+        article_route = re.fullmatch(r'/api/articles/(\d{1,15})(?:/(versions|archive|reports|checklist|bookmark))?', path)
         if article_route:
             article_id, action = article_route.groups()
             article_id = int(article_id)
@@ -474,16 +474,24 @@ class Handler(BaseHTTPRequestHandler):
         return dict(row)
 
     @staticmethod
-    def list_articles(db, query, archived):
+    def list_articles(db, query, archived, user_id):
         category = query.get('category', [''])[0]
         terms = query.get('q', [''])[0].casefold().split()
-        rows = db.execute(f'''SELECT {ARTICLE_FIELDS} WHERE a.archived = ? AND (? = '' OR a.category = ?)
-                              ORDER BY a.updated_at DESC, a.id DESC''', (int(archived), category, category))
+        only_saved = not archived and query.get('saved', ['0'])[0] == '1'
+        rows = db.execute(f'''SELECT a.*, (b.article_id IS NOT NULL) AS saved
+                              FROM (SELECT {ARTICLE_FIELDS}) AS a
+                              LEFT JOIN bookmarks b ON b.article_id = a.id AND b.user_id = ?
+                              WHERE a.archived = ? AND (? = '' OR a.category = ?)
+                                  AND (? = 0 OR b.article_id IS NOT NULL)
+                              ORDER BY CASE WHEN ? THEN b.saved_at ELSE a.updated_at END DESC,
+                                       CASE WHEN ? THEN b.rowid ELSE a.id END DESC''',
+                          (user_id, int(archived), category, category, only_saved, only_saved, only_saved))
         result = []
         for row in rows:
             haystack = ' '.join(row[key] for key in ('title', 'keywords', 'body')).casefold()
             if all(term in haystack for term in terms):
                 article = dict(row)
+                article['saved'] = bool(article['saved'])
                 article['excerpt'] = ' '.join(article.pop('body').split())[:170]
                 result.append(article)
         return result
@@ -509,7 +517,22 @@ class Handler(BaseHTTPRequestHandler):
     def article_action(self, db, article_id, action, article, user, can_edit, data):
         method = self.command
         if action is None and method == 'GET':
-            return 200, {**article, 'checklist': article_checklist(db, article, user['id'])}, None
+            saved = db.execute('SELECT 1 FROM bookmarks WHERE user_id = ? AND article_id = ?',
+                               (user['id'], article_id)).fetchone() is not None
+            return 200, {**article, 'checklist': article_checklist(db, article, user['id']), 'saved': saved}, None
+        if action == 'bookmark' and method == 'PATCH':
+            if article['archived']:
+                raise ApiError(409, 'Архівовану інструкцію не можна змінювати в закладках.')
+            saved = data.get('saved')
+            if type(saved) is not bool:
+                raise ApiError(400, 'Вкажи стан закладки.')
+            key = (user['id'], article_id)
+            if saved:
+                db.execute('''INSERT INTO bookmarks (user_id, article_id) VALUES (?, ?)
+                              ON CONFLICT (user_id, article_id) DO NOTHING''', key)
+            else:
+                db.execute('DELETE FROM bookmarks WHERE user_id = ? AND article_id = ?', key)
+            return 200, {'saved': saved}, None
         if action == 'checklist' and method == 'PATCH':
             if article['archived'] or type(data.get('version')) is not int or data['version'] != article['version']:
                 raise ApiError(409, 'Інструкцію змінено або архівовано. Відкрий її знову.')

@@ -88,3 +88,19 @@ test('Checklist progress survives a new browser tab and is scoped to the demo ac
   await assert.rejects(()=>first(path+'/checklist','PATCH',{version:1,line:1,done:true}),{status:409});
   assert.equal((await first(path)).checklist[0].done,false);
 });
+
+test('Bookmarks remain in the browser and belong to the signed-in demo account', async () => {
+  const storage = new Map();
+  const first = browser(storage);
+  await login(first,'reader');
+  await first('/articles/1/bookmark','PATCH',{saved:true});
+  assert.equal((await first('/articles/1')).saved,true);
+  assert.equal((await first('/articles?saved=1'))[0].id,1);
+  const later = browser(storage);
+  await login(later,'editor');
+  assert.equal((await later('/articles?saved=1')).length,0);
+  await login(later,'reader');
+  assert.equal((await later('/articles?saved=1'))[0].id,1);
+  await later('/articles/1/bookmark','PATCH',{saved:false});
+  assert.equal((await later('/articles?saved=1')).length,0);
+});

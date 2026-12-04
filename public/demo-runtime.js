@@ -136,11 +136,15 @@
       const archived = url.searchParams.get('archived') === '1';
       if (archived) requireEditor(user);
       const category = url.searchParams.get('category') || '';
+      const bookmarks = state.bookmarks?.[user.id] || {};
+      const onlySaved = !archived && url.searchParams.get('saved') === '1';
       const terms = fold(url.searchParams.get('q') || '').split(/\s+/).filter(Boolean);
       return state.articles.filter(article => Boolean(article.archived) === archived && (!category || article.category === category))
         .filter(article => terms.every(term => fold([article.title, article.keywords, article.body].join(' ')).includes(term)))
-        .sort((a, b) => b.updated_at.localeCompare(a.updated_at) || b.id - a.id)
-        .map(({body, ...article}) => ({...article, excerpt:body.replace(/\s+/g, ' ').slice(0, 170)}));
+        .filter(article => !onlySaved || Object.hasOwn(bookmarks, article.id))
+        .sort((a, b) => onlySaved ? bookmarks[b.id] - bookmarks[a.id] || b.id - a.id :
+          b.updated_at.localeCompare(a.updated_at) || b.id - a.id)
+        .map(({body, ...article}) => ({...article, saved:Object.hasOwn(bookmarks, article.id), excerpt:body.replace(/\s+/g, ' ').slice(0, 170)}));
     }
     let result;
     if (route === '/articles' && method === 'POST') {
@@ -151,11 +155,21 @@
       version(state, article, user);
       result = article;
     }
-    const articleRoute = /^\/articles\/(\d+)(?:\/(versions|archive|reports|checklist))?$/.exec(route);
+    const articleRoute = /^\/articles\/(\d+)(?:\/(versions|archive|reports|checklist|bookmark))?$/.exec(route);
     if (articleRoute) {
       const article = articleById(state, articleRoute[1], user);
       const action = articleRoute[2];
-      if (!action && method === 'GET') return clone({...article, checklist:checklist(state, article, user)});
+      if (!action && method === 'GET') return clone({...article, checklist:checklist(state, article, user),
+        saved:Object.hasOwn(state.bookmarks?.[user.id] || {}, article.id)});
+      if (action === 'bookmark' && method === 'PATCH') {
+        if (article.archived) fail(409, 'Архівовану інструкцію не можна змінювати в закладках.');
+        if (typeof data.saved !== 'boolean') fail(400, 'Вкажи стан закладки.');
+        state.bookmarks ??= {};
+        const bookmarks = state.bookmarks[user.id] ??= {};
+        if (data.saved) bookmarks[article.id] ??= Date.now();
+        else delete bookmarks[article.id];
+        result = {saved:data.saved};
+      }
       if (action === 'checklist' && method === 'PATCH') {
         if (article.archived || data.version !== article.version) fail(409, 'Інструкцію змінено або архівовано. Відкрий її знову.');
         const steps = checklist(state, article, user);
