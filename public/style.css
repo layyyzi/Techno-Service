@@ -24,7 +24,7 @@ button:disabled { opacity: .6; cursor: wait; }
 .loading { padding: 42px; color: var(--muted); }
 .brand { display: flex; align-items: center; gap: 7px; }
 .brand-mark { display: block; flex: none; width: 44px; height: 44px; }
-.brand-text { display: grid; gap: 3px; }
+.brand-text { display: grid; gap: 3px; min-width: 0; overflow-wrap: anywhere; }
 .brand-name { font-size: 18px; font-weight: 750; line-height: 1.05; letter-spacing: -.035em; }
 .brand-product { font-size: .75rem; font-weight: 600; line-height: 1.1; color: var(--muted); }
 .button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 41px; padding: 9px 14px; border: 1px solid var(--line); border-radius: 9px; background: white; color: #263655; font-weight: 650; font-size: .9rem; text-decoration: none; white-space: normal; }
@@ -36,8 +36,8 @@ button:disabled { opacity: .6; cursor: wait; }
 .button.compact { min-height: 34px; padding: 5px 10px; }
 .button.icon-button { padding: 8px; }
 .muted { color: var(--muted); }
-.login { min-height: 100vh; display: grid; grid-template-columns: minmax(320px, 1fr) minmax(380px, 1fr); }
-.login-side { min-height: 100%; display: flex; flex-direction: column; justify-content: space-between; gap: 80px; color: white; padding: clamp(26px, 5vw, 76px); background: var(--navy); position: relative; isolation: isolate; overflow: hidden; }
+.login { min-height: 100vh; display: grid; grid-template-columns: minmax(280px, 1fr) minmax(340px, 1fr); }
+.login-side { min-height: 100%; display: flex; flex-direction: column; justify-content: space-between; gap: 80px; color: white; padding: clamp(26px, 5vw, 76px); background: linear-gradient(150deg, #142341, #233f72); position: relative; isolation: isolate; overflow: hidden; }
 .login-side .brand-mark { width: 50px; height: 50px; }
 .login-side .brand-name { font-size: 20px; }
 .login-side .brand-product { color: #c9d7ff; }
@@ -45,8 +45,12 @@ button:disabled { opacity: .6; cursor: wait; }
 .login-side p { max-width: 41ch; margin-top: 20px; line-height: 1.65; color: #c9d7ff; }
 .login-side small { color: #c9d7ff; font-size: .9rem; }
 .login-side::before { content: ''; z-index: -1; position: absolute; width: 680px; height: 680px; right: -430px; bottom: -360px; border: 1px solid #4a6094; border-radius: 50%; box-shadow: 0 0 0 60px #243960, 0 0 0 120px #1e335a; }
-.login-main { display: grid; place-items: center; padding: 40px 30px; }
-.login-card { width: min(100%, 420px); }
+.login-main { display: grid; place-items: center; padding: clamp(20px, 4vw, 48px); background: #f3f6fb; }
+.login-card { width: min(100%, 470px); min-width: 0; padding: clamp(18px, 4vw, 38px); border: 1px solid var(--line); border-radius: 22px; background: var(--paper); box-shadow: 0 18px 42px #18355d12; }
+.workspace-label { display: grid; justify-items: start; gap: 3px; padding: 10px 13px; margin-bottom: 18px; border-radius: 10px; background: var(--wash); color: #234471; overflow-wrap: anywhere; }
+.workspace-label span { font-size: .75rem; font-weight: 600; }
+.workspace-label strong { font-size: .95rem; }
+.sidebar .workspace-label { margin: 0; }
 .login-card h2 { font-size: 2rem; letter-spacing: -.04em; margin-bottom: 8px; }
 .login-card > p { line-height: 1.5; margin-bottom: 26px; }
 .fields { display: grid; gap: 16px; }
@@ -157,10 +161,11 @@ dialog::backdrop { background: #14244680; }
   .login-side small { display: none; }
   .shell { display: block; }
   .sidebar { height: auto; position: static; padding: 12px; display: grid; grid-template-columns: 1fr auto; gap: 7px; border-width: 0 0 1px; }
-  .sidebar nav { grid-row: 2; grid-column: 1 / -1; display: flex; flex-wrap: wrap; }
+  .sidebar .workspace-label { grid-row: 2; grid-column: 1 / -1; }
+  .sidebar nav { grid-row: 3; grid-column: 1 / -1; display: flex; flex-wrap: wrap; }
   .nav-button { padding: 7px 9px; font-size: .83rem; }
   .nav-button .icon { width: 15px; height: 15px; flex-basis: 15px; }
-  .sidebar-account { grid-template-columns: minmax(0, 1fr) 34px; padding: 0; border: 0; margin: 0; }
+  .sidebar-account { grid-column: 2; grid-row: 1; grid-template-columns: minmax(0, 1fr) 34px; padding: 0; border: 0; margin: 0; }
   .sidebar-account .avatar, .account-text small { display: none; }
   .hero { padding: 22px; min-height: auto; }
   .topbar { min-height: 54px; }

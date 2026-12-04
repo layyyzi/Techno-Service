@@ -23,6 +23,7 @@ const categoryStyles = {
 const app = document.querySelector('#app');
 const publicDemo = Boolean(globalThis.TechnoDemo);
 let demoAccounts = publicDemo;
+let workspaceName = '';
 const currentPath = () => publicDemo ? (location.hash.slice(1) || '/') : location.pathname;
 const articleHref = id => (publicDemo ? '#' : '') + '/instructions/' + id;
 const dialog = document.querySelector('#dialog');
@@ -103,9 +104,11 @@ function renderLogin() {
   renderId++;
   app.innerHTML =
     '<main class="login"><section class="login-side">' + brand +
-    '<div><h1>Корпоративна база знань</h1><p>Технічні інструкції для щоденної роботи з обладнанням, мережею та програмами.</p></div>' +
+    '<div><h1>Знання команди в одному місці</h1><p>Інструкції, робочі процеси й відповіді на щоденні запитання.</p></div>' +
     '<small>' + (publicDemo ? 'Публічне демо · зміни зберігаються у твоєму браузері' : (demoAccounts ? 'Локальна демонстрація кваліфікаційної роботи' : 'Корпоративна база знань')) + '</small></section>' +
-    '<section class="login-main"><div class="login-card"><h2>Вхід до бази знань</h2>' +
+    '<section class="login-main"><div class="login-card">' +
+    (workspaceName ? '<div class="workspace-label"><span>Робочий простір</span><strong>' + escapeText(workspaceName) + '</strong></div>' : '') +
+    '<h2>Вхід до бази знань</h2>' +
     '<p class="muted">Увійди під обліковим записом працівника.</p>' +
     '<form class="fields" id="login-form"><label class="field">Електронна пошта<input name="email" type="email" autocomplete="username" placeholder="' + (demoAccounts ? 'editor@demo.test' : 'name@company.example') + '" maxlength="254" required></label>' +
     '<label class="field">Пароль<input name="password" type="password" autocomplete="current-password" maxlength="128" required></label>' +
@@ -159,6 +162,7 @@ function navButton(target, label, symbol) {
 
 function renderShell(label, contents, options = {}) {
   app.innerHTML = '<div class="shell"><aside class="sidebar">' + brand +
+    (workspaceName ? '<div class="workspace-label"><span>Робочий простір</span><strong>' + escapeText(workspaceName) + '</strong></div>' : '') +
     '<nav aria-label="Розділи бази знань">' + navButton('articles', 'Інструкції', 'book') +
     navButton('diagnostics', 'Підібрати рішення', 'search') +
     (canEdit() ? navButton('archive', 'Архів', 'archive') + navButton('reports', 'Неточності', 'flag') : '') +
@@ -269,7 +273,7 @@ async function updateList(archived) {
 }
 
 function renderCard(article) {
-  const [symbol, tone] = categoryStyles[article.category] || ['file', ''];
+  const [symbol, tone] = Object.hasOwn(categoryStyles, article.category) ? categoryStyles[article.category] : ['file', ''];
   return '<a class="article-card" data-article href="' + articleHref(article.id) + '">' +
     '<div class="card-top"><span class="tile-icon ' + tone + '">' + icon(symbol) + '</span><span class="chip">' + escapeText(article.category) + '</span></div>' +
     '<h3>' + escapeText(article.title) + '</h3><p>' + escapeText(article.excerpt) + '</p>' +
@@ -440,7 +444,7 @@ function articleForm(article = {}) {
   const updating = Boolean(article.id);
   modalForm(updating ? 'Редагувати інструкцію' : 'Створити інструкцію',
     '<label class="field">Назва<input name="title" value="' + escapeText(article.title) + '" required maxlength="140"></label>' +
-    '<label class="field">Категорія<select name="category">' + categories.map(value =>
+    '<label class="field">Категорія<select name="category">' + [...new Set([...categories, ...(article.category ? [article.category] : [])])].map(value =>
       '<option' + (article.category === value ? ' selected' : '') + '>' + escapeText(value) + '</option>').join('') + '</select></label>' +
     '<label class="field">Ключові слова<input name="keywords" value="' + escapeText(article.keywords) + '" placeholder="Через кому" maxlength="240"></label>' +
     '<label class="field">Текст інструкції<textarea name="body" rows="8" required maxlength="15000">' + escapeText(article.body) + '</textarea></label>' +
@@ -573,7 +577,11 @@ window.addEventListener('popstate', () => {
 
 async function start() {
   try {
-    if (!publicDemo) demoAccounts = Boolean((await request('/config')).demoAccounts);
+    if (!publicDemo) {
+      const config = await request('/config');
+      demoAccounts = Boolean(config.demoAccounts);
+      workspaceName = config.workspaceName || '';
+    }
     setSession(await request('/session'));
     await renderLocation();
   } catch (error) {

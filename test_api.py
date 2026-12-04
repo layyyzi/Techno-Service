@@ -57,7 +57,8 @@ class KnowledgeBaseApiTests(unittest.TestCase):
         request = f'{method} {path} HTTP/1.1\r\n' + ''.join(f'{key}: {value}\r\n' for key, value in headers.items())
         stream = MemorySocket((request + '\r\n').encode() + payload)
         settings = SimpleNamespace(database_path=self.path, allowed_hosts={host},
-                                   login_limiter=self.login_limiter, public_origin=self.public_origin)
+                                   login_limiter=self.login_limiter, public_origin=self.public_origin,
+                                   company_workspaces={})
         QuietHandler(stream, ('127.0.0.1', 1025), settings)
         response = HTTPResponse(MemorySocket(stream.outgoing))
         response.begin()

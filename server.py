@@ -9,6 +9,7 @@ import sqlite3
 import time
 import webbrowser
 from collections import deque
+from dataclasses import dataclass
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -96,6 +97,70 @@ class LoginLimiter:
             return True
 
 
+@dataclass(frozen=True)
+class CompanyWorkspace:
+    origin: str
+    name: str
+    database_path: Path
+    categories: tuple[str, ...]
+
+
+def load_company_workspaces(config_path, primary_origin, primary_db):
+    """Read the operator's allowlist before initializing any company database."""
+    if not config_path:
+        return []
+    if not primary_origin:
+        raise ValueError('TECHNO_COMPANIES_FILE requires a primary HTTPS origin')
+    with Path(config_path).open(encoding='utf-8-sig') as source:
+        entries = json.load(source)
+    if not isinstance(entries, list):
+        raise ValueError('Company configuration must be a JSON array')
+    hosts = {urlsplit(primary_origin).hostname.rstrip('.')}
+    paths = {primary_db.resolve()}
+    inodes = set()
+
+    def remember_inode(path):
+        if path.exists():
+            info = path.stat()
+            key = (info.st_dev, info.st_ino)
+            if key in inodes:
+                raise ValueError('Each company must use a different SQLite file')
+            inodes.add(key)
+
+    remember_inode(primary_db)
+    result = []
+    required = {'name', 'origin', 'database', 'admin_email', 'admin_password_env'}
+    for index, entry in enumerate(entries, start=1):
+        if (not isinstance(entry, dict) or not required <= entry.keys() <= required | {'categories'}
+                or any(not isinstance(entry[key], str) for key in required)):
+            raise ValueError(f'Invalid company record #{index}')
+        name = entry['name'].strip()
+        origin = https_origin(entry['origin'])
+        hostname = urlsplit(origin).hostname
+        # Cookies are scoped by hostname, not by port.
+        if not name or len(name) > 80 or not hostname or hostname.rstrip('.') in hosts or hostname.endswith('.'):
+            raise ValueError(f'Company #{index} needs a distinct HTTPS hostname and a name of up to 80 characters')
+        raw_path = Path(entry['database'])
+        if not raw_path.is_absolute() or raw_path.suffix != '.sqlite3':
+            raise ValueError(f'Company #{index} needs an absolute .sqlite3 path')
+        path = raw_path.resolve()
+        if path in paths or (path.exists() and not path.is_file()):
+            raise ValueError('Each company must use a different SQLite file')
+        env_name = entry['admin_password_env']
+        if not re.fullmatch(r'[A-Z_][A-Z0-9_]*', env_name):
+            raise ValueError(f'Invalid admin password variable for company #{index}')
+        categories = entry.get('categories', [])
+        if (not isinstance(categories, list) or len(categories) > 25
+                or any(not isinstance(value, str) or not 1 <= len(value.strip()) <= 60 for value in categories)):
+            raise ValueError(f'Invalid additional categories for company #{index}')
+        categories = tuple(dict.fromkeys([*CATEGORIES, *(value.strip() for value in categories)]))
+        remember_inode(path)
+        hosts.add(hostname)
+        paths.add(path)
+        result.append((CompanyWorkspace(origin, name, path, categories), entry['admin_email'], os.environ.get(env_name, '')))
+    return result
+
+
 class Handler(BaseHTTPRequestHandler):
     def respond(self, status, payload, content_type='application/json', cookie=None):
         if content_type == 'application/json':
@@ -108,10 +173,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Cache-Control', 'no-store')
         self.send_header('X-Content-Type-Options', 'nosniff')
         self.send_header('Content-Security-Policy', "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
-        if self.server.public_origin:
+        if self.public_origin:
             self.send_header('Strict-Transport-Security', 'max-age=31536000')
         if status == 429:
-            self.send_header('Retry-After', str(self.server.login_limiter.window))
+            self.send_header('Retry-After', str(self.login_limiter.window))
         if cookie:
             self.send_header('Set-Cookie', cookie)
         self.end_headers()
@@ -140,16 +205,32 @@ class Handler(BaseHTTPRequestHandler):
         raise ApiError(400, 'Некоректний формат запиту.')
 
     def handle_request(self):
+        self.public_origin = self.server.public_origin
+        self.login_limiter = self.server.login_limiter
+        self.company_name = ''
+        self.categories = CATEGORIES
         try:
             url = urlsplit(self.path)
             path = url.path
-            host = self.headers.get('Host')
-            if host not in self.server.allowed_hosts:
+            hosts = self.headers.get_all('Host', [])
+            if len(hosts) != 1:
+                raise ApiError(403, 'Ця адреса недоступна.')
+            host = hosts[0].lower()
+            company = self.server.company_workspaces.get(host)
+            if company:
+                workspace, self.login_limiter = company
+                self.public_origin = workspace.origin
+                self.company_name = workspace.name
+                self.categories = workspace.categories
+                database_path = workspace.database_path
+            elif host in self.server.allowed_hosts:
+                database_path = self.server.database_path
+            else:
                 raise ApiError(403, 'Ця адреса недоступна.')
             if self.command in ('POST', 'PATCH'):
                 origin = self.headers.get('Origin')
-                expected_origin = self.server.public_origin or f'http://{host}'
-                if (self.server.public_origin and origin != expected_origin) or (origin and origin != expected_origin):
+                expected_origin = self.public_origin or f'http://{host}'
+                if (self.public_origin and origin != expected_origin) or (origin and origin != expected_origin):
                     raise ApiError(403, 'Запит з іншого сайту відхилено.')
                 if self.headers.get('X-Techno-Request') != '1':
                     raise ApiError(403, 'Запит не пройшов перевірку безпеки.')
@@ -161,9 +242,9 @@ class Handler(BaseHTTPRequestHandler):
                 raise ApiError(404, 'Сторінку не знайдено.')
             data = self.request_data() if self.command in ('POST', 'PATCH') else {}
             if path == '/api/login' and self.command == 'POST':
-                if not self.server.login_limiter.allow(self.client_address[0]):
+                if not self.login_limiter.allow(self.client_address[0]):
                     raise ApiError(429, 'Забагато спроб входу. Спробуй через хвилину.')
-            with connect(self.server.database_path) as db:
+            with connect(database_path) as db:
                 if self.command in ('POST', 'PATCH'):
                     db.execute('BEGIN IMMEDIATE')
                 status, payload, cookie = self.dispatch(db, path, parse_qs(url.query), data)
@@ -182,7 +263,10 @@ class Handler(BaseHTTPRequestHandler):
         method = self.command
         session = self.session_token()
         if path == '/api/config' and method == 'GET':
-            return 200, {'demoAccounts': not bool(self.server.public_origin)}, None
+            config = {'demoAccounts': not bool(self.public_origin)}
+            if self.company_name:
+                config['workspaceName'] = self.company_name
+            return 200, config, None
         if path == '/api/login' and method == 'POST':
             return self.login(db, data, session)
 
@@ -199,9 +283,9 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == '/api/logout' and method == 'POST':
             db.execute('DELETE FROM sessions WHERE token_hash = ?', (token_hash(session),))
-            return 200, {'ok': True}, session_cookie('', 0, bool(self.server.public_origin))
+            return 200, {'ok': True}, session_cookie('', 0, bool(self.public_origin))
         if path == '/api/session' and method == 'GET':
-            return 200, {'user': dict(user), 'categories': CATEGORIES, 'devices': DEVICES,
+            return 200, {'user': dict(user), 'categories': self.categories, 'devices': DEVICES,
                          'csrfToken': csrf_token(session)}, None
         if path == '/api/diagnose' and method == 'POST':
             device = data.get('device')
@@ -272,8 +356,8 @@ class Handler(BaseHTTPRequestHandler):
         db.execute('INSERT INTO sessions VALUES (?, ?, ?)', (token_hash(token), user['id'], now + SESSION_SECONDS))
         log_event(db, 'login_ok', user['id'])
         public_user = {key: user[key] for key in ('id', 'email', 'name', 'role')}
-        return 200, {'user': public_user, 'categories': CATEGORIES, 'devices': DEVICES,
-                     'csrfToken': csrf_token(token)}, session_cookie(token, SESSION_SECONDS, bool(self.server.public_origin))
+        return 200, {'user': public_user, 'categories': self.categories, 'devices': DEVICES,
+                     'csrfToken': csrf_token(token)}, session_cookie(token, SESSION_SECONDS, bool(self.public_origin))
 
     @staticmethod
     def require_editor(can_edit):
@@ -302,15 +386,14 @@ class Handler(BaseHTTPRequestHandler):
                 result.append(article)
         return result
 
-    @staticmethod
-    def article_fields(data, previous=None):
+    def article_fields(self, data, previous=None):
         title = required_text(data, 'title', 'Назва', 140)
         body = required_text(data, 'body', 'Текст інструкції', 15_000)
-        category = data.get('category') or CATEGORIES[0]
-        if category not in CATEGORIES:
+        previous = previous or {}
+        category = data.get('category') or previous.get('category') or self.categories[0]
+        if category not in self.categories and category != previous.get('category'):
             raise ApiError(400, 'Обери категорію зі списку.')
         keywords = required_text(data, 'keywords', 'Ключові слова', 240, optional=True)
-        previous = previous or {}
         device = data.get('device', previous.get('device', ''))
         if not isinstance(device, str) or (device and device not in DEVICES):
             raise ApiError(400, 'Обери тип обладнання зі списку.')
@@ -369,14 +452,21 @@ class Handler(BaseHTTPRequestHandler):
         return 200, {'ok': True}, None
 
 
-def create_server(port, database_path, bind='127.0.0.1', public_url='', admin_email='', admin_password=''):
+def create_server(port, database_path, bind='127.0.0.1', public_url='', admin_email='',
+                  admin_password='', companies_file=None):
     origin = https_origin(public_url)
     if bind not in ('127.0.0.1', '0.0.0.0'):
         raise ValueError('TECHNO_BIND must be 127.0.0.1 or 0.0.0.0')
     if bind != '127.0.0.1' and not origin:
         raise ValueError('External binding requires TECHNO_PUBLIC_URL and an HTTPS reverse proxy')
+    company_configs = load_company_workspaces(companies_file, origin, database_path)
     initialize(database_path, production=bool(origin), admin_email=admin_email, admin_password=admin_password)
+    workspaces = {}
+    for workspace, email, password in company_configs:
+        initialize(workspace.database_path, production=True, admin_email=email, admin_password=password)
+        workspaces[urlsplit(workspace.origin).netloc] = (workspace, LoginLimiter())
     server = ThreadingHTTPServer((bind, port), Handler)
+    server.company_workspaces = workspaces
     server.database_path = database_path
     server.login_limiter = LoginLimiter()
     server.public_origin = origin
@@ -394,7 +484,8 @@ def main():
     with create_server(args.port, args.db, bind=os.environ.get('TECHNO_BIND', '127.0.0.1'),
                        public_url=os.environ.get('TECHNO_PUBLIC_URL', ''),
                        admin_email=os.environ.get('TECHNO_ADMIN_EMAIL', ''),
-                       admin_password=os.environ.get('TECHNO_ADMIN_PASSWORD', '')) as server:
+                       admin_password=os.environ.get('TECHNO_ADMIN_PASSWORD', ''),
+                       companies_file=os.environ.get('TECHNO_COMPANIES_FILE')) as server:
         url = server.public_origin or f'http://127.0.0.1:{server.server_port}'
         print(f'База знань працює: {url} (Ctrl+C — зупинити)', flush=True)
         if args.open:
