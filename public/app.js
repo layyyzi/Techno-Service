@@ -1,4 +1,7 @@
 const icons = {
+  route: '<circle cx="6" cy="6" r="2"/><circle cx="18" cy="18" r="2"/><path d="M8 6h8a3 3 0 0 1 0 6H8a3 3 0 0 0 0 6h8"/>',
+  routeUp: '<path d="m6 15 6-6 6 6"/>',
+  routeDown: '<path d="m6 9 6 6 6-6"/>',
   bookmark: '<path d="M6 4h12v16l-6-4-6 4z"/>',
   book: '<path d="M12 6c-3-2-6-2-9-1v14c3-1 6-1 9 1 3-2 6-2 9-1V5c-3-1-6-1-9 1zM12 6v14"/>',
   file: '<path d="M6 3h8l4 4v14H6zM14 3v5h4M9 12h6m-6 4h6"/>',
@@ -198,7 +201,7 @@ function navButton(target, label, symbol) {
 function renderShell(label, contents, options = {}) {
   app.innerHTML = '<div class="shell"><aside class="sidebar">' + brand +
     (workspaceName ? '<div class="workspace-label"><span>Робочий простір</span><strong>' + escapeText(workspaceName) + '</strong></div>' : '') +
-    '<nav aria-label="Розділи бази знань">' + navButton('articles', 'Інструкції', 'book') + navButton('saved', 'Збережені', 'bookmark') +
+    '<nav aria-label="Розділи бази знань">' + navButton('articles', 'Інструкції', 'book') + navButton('saved', 'Збережені', 'bookmark') + navButton('routes', 'Маршрути', 'route') +
     navButton('diagnostics', 'Підібрати рішення', 'search') +
     (canEdit() ? navButton('archive', 'Архів', 'archive') + navButton('reports', 'Неточності', 'flag') : '') +
     (currentUser.role === 'admin' ? navButton('users', 'Користувачі', 'users') : '') +
@@ -253,6 +256,7 @@ async function renderLocation() {
   }
   const target = history.state?.section;
   if (target === 'diagnostics') renderDiagnostics();
+  else if (target === 'routes') await renderLearningRoutes(id);
   else if (target === 'reports' && canEdit()) await renderReports(id);
   else if (target === 'users' && currentUser.role === 'admin') await renderUsers(id);
   else renderLibrary(target === 'archive' && canEdit(), target === 'saved');
@@ -395,6 +399,138 @@ function deviceOptions(selected, includeGeneral = false) {
   return (includeGeneral ? '<option value="">Загальна інструкція</option>' : '') +
     Object.entries(devices).map(([key, label]) =>
       '<option value="' + key + '"' + (key === selected ? ' selected' : '') + '>' + escapeText(label) + '</option>').join('');
+}
+
+async function renderLearningRoutes(id) {
+  page = 'routes';
+  renderShell('Маршрути', '<header class="section-head route-intro"><span class="chip">Навчання в команді</span>' +
+    '<h1 class="section-title">Навчальні маршрути</h1><p class="muted">Проходь інструкції у потрібному порядку та продовжуй зі свого наступного кроку.</p>' +
+    (canEdit() ? '<button type="button" id="create-route" class="button primary">' + icon('plus') + 'Створити маршрут</button>' : '') +
+    '</header><div class="route-stack" id="learning-routes"><p class="empty">Завантаження маршрутів…</p></div>');
+  const list = app.querySelector('#learning-routes');
+  app.querySelector('#create-route')?.addEventListener('click', () => openRouteEditor());
+  try {
+    const routes = await request('/learning-routes');
+    if (id !== renderId) return;
+    list.innerHTML = routes.length ? routes.map(renderLearningRoute).join('') :
+      '<p class="empty">Маршрутів ще немає.' + (canEdit() ? ' Створи перший із наявних інструкцій.' : '') + '</p>';
+    for (const route of routes) {
+      const card = list.querySelector('[data-route="' + route.id + '"]');
+      fillRouteProgress(card, route);
+      card.querySelector('[data-edit-route]')?.addEventListener('click', () => openRouteEditor(route));
+      card.addEventListener('change', async event => {
+        const control = event.target.closest('[data-route-step]');
+        if (!control) return;
+        const step = route.steps.find(item => item.id === Number(control.dataset.routeStep));
+        control.disabled = true;
+        try {
+          const {done} = await request('/learning-routes/' + route.id + '/progress', 'PATCH',
+            {articleId:step.id, version:step.version, done:control.checked});
+          step.done = done;
+          fillRouteProgress(card, route);
+        } catch (error) {
+          control.checked = step.done;
+          if (card.isConnected) notify(error.message);
+        } finally {
+          control.disabled = false;
+        }
+      });
+    }
+  } catch (error) {
+    if (id === renderId) list.innerHTML = '<p class="error" role="alert">' + escapeText(error.message) + '</p>';
+  }
+}
+
+function renderLearningRoute(route) {
+  return '<section class="panel learning-route" data-route="' + route.id + '">' +
+    '<header class="learning-route-head"><div><h2>' + escapeText(route.title) + '</h2>' +
+    (route.summary ? '<p class="muted">' + escapeText(route.summary) + '</p>' : '') + '</div>' +
+    (canEdit() ? '<button type="button" class="button compact" data-edit-route>' + icon('edit') + 'Редагувати</button>' : '') + '</header>' +
+    '<div class="learning-route-progress"><p data-route-count aria-live="polite"></p><progress value="0" max="' + route.steps.length +
+    '" aria-label="Прогрес маршруту"></progress></div>' +
+    '<ol class="learning-route-steps">' + route.steps.map((step, index) =>
+      '<li><span class="route-number" aria-hidden="true">' + (index + 1) + '</span>' +
+      (step.available ? '<a data-article href="' + articleHref(step.id) + '">' + escapeText(step.title) + '</a>' :
+        '<span class="muted">Інструкція недоступна</span>') +
+      '<span class="route-next" data-route-next="' + step.id + '" hidden>Наступний крок</span>' +
+      (step.available ? '<label class="route-done"><input type="checkbox" data-route-step="' + step.id +
+        '" aria-label="Виконано: ' + escapeText(step.title) + '"' + (step.done ? ' checked' : '') + '><span>Готово</span></label>' : '') +
+      '</li>').join('') + '</ol></section>';
+}
+
+function fillRouteProgress(card, route) {
+  const done = route.steps.filter(step => step.done).length;
+  const next = route.steps.find(step => step.available && !step.done);
+  card.querySelector('progress').value = done;
+  card.querySelector('[data-route-count]').textContent = done === route.steps.length ? 'Маршрут пройдено' :
+    'Виконано ' + done + ' із ' + route.steps.length;
+  card.querySelectorAll('[data-route-next]').forEach(badge => {
+    badge.hidden = Number(badge.dataset.routeNext) !== next?.id;
+  });
+}
+
+async function openRouteEditor(route) {
+  const id = renderId;
+  try {
+    const available = await request('/articles');
+    if (id !== renderId) return;
+    if (!available.length) {
+      notify('Спочатку створи хоча б одну інструкцію.');
+      return;
+    }
+    let order = route ? route.steps.map(step => step.id) : [];
+    const articles = new Map(available.map(item => [item.id, item.title]));
+    modalForm(route ? 'Редагувати маршрут' : 'Створити маршрут',
+      '<label class="field">Назва маршруту<input name="title" required maxlength="120" value="' + escapeText(route?.title) + '"></label>' +
+      '<label class="field">Опис<textarea name="summary" rows="3" maxlength="500">' + escapeText(route?.summary) + '</textarea></label>' +
+      '<label class="field">Додати інструкцію<select id="route-article-choice"></select></label>' +
+      '<button type="button" class="button" id="route-add-step">Додати крок</button>' +
+      '<ol class="route-order" id="route-order"></ol>', 'Зберегти маршрут', async data => {
+        await request(route ? '/learning-routes/' + route.id : '/learning-routes', route ? 'PATCH' : 'POST',
+          {...data, steps:order, ...(route ? {revision:route.revision} : {})});
+        closeDialog();
+        notify('Маршрут збережено');
+        await renderLocation();
+      });
+    const choice = dialog.querySelector('#route-article-choice');
+    const list = dialog.querySelector('#route-order');
+    const add = dialog.querySelector('#route-add-step');
+    function draw() {
+      const remaining = available.filter(item => !order.includes(item.id));
+      choice.innerHTML = remaining.length ? remaining.map(item =>
+        '<option value="' + item.id + '">' + escapeText(item.title) + '</option>').join('') :
+        '<option value="">Немає інших інструкцій</option>';
+      add.disabled = !remaining.length || order.length >= 20;
+      list.innerHTML = order.map((articleId, index) => '<li><span>' + escapeText(articles.get(articleId) || 'Недоступна інструкція') +
+        '</span><div class="row"><button type="button" class="button compact icon-button" aria-label="Підняти крок ' + (index + 1) +
+        '" data-order="up" data-index="' + index + '"' + (index === 0 ? ' disabled' : '') + '>' + icon('routeUp') + '</button>' +
+        '<button type="button" class="button compact icon-button" aria-label="Опустити крок ' + (index + 1) +
+        '" data-order="down" data-index="' + index + '"' + (index === order.length - 1 ? ' disabled' : '') + '>' + icon('routeDown') + '</button>' +
+        '<button type="button" class="button compact" aria-label="Прибрати крок ' + (index + 1) + '" data-order="remove" data-index="' + index +
+        '">Прибрати</button></div></li>').join('');
+    }
+    add.addEventListener('click', () => {
+      const selected = Number(choice.value);
+      if (articles.has(selected) && !order.includes(selected) && order.length < 20) {
+        order.push(selected);
+        draw();
+      }
+    });
+    list.addEventListener('click', event => {
+      const button = event.target.closest('[data-order]');
+      if (!button) return;
+      const index = Number(button.dataset.index);
+      if (button.dataset.order === 'remove') order.splice(index, 1);
+      else {
+        const other = index + (button.dataset.order === 'up' ? -1 : 1);
+        [order[index], order[other]] = [order[other], order[index]];
+      }
+      draw();
+    });
+    draw();
+  } catch (error) {
+    if (id === renderId) notify(error.message);
+  }
 }
 
 function renderDiagnostics() {
@@ -592,9 +728,11 @@ async function renderDetail(articleId, id) {
     bindBookmarks(content);
     const fromDiagnosis = history.state?.fromDiagnosis;
     const fromSaved = history.state?.fromSaved;
-    const backTarget = fromDiagnosis ? 'diagnostics' : fromSaved ? 'saved' : (article.archived ? 'archive' : 'articles');
+    const fromRoute = history.state?.fromRoute;
+    const backTarget = fromRoute ? 'routes' : fromDiagnosis ? 'diagnostics' : fromSaved ? 'saved' : (article.archived ? 'archive' : 'articles');
     const back = content.querySelector('#back');
-    if (fromDiagnosis) back.textContent = 'Повернутися до підбору';
+    if (fromRoute) back.textContent = 'До маршрутів';
+    else if (fromDiagnosis) back.textContent = 'Повернутися до підбору';
     else if (fromSaved) back.textContent = 'До збережених';
     back.addEventListener('click', () => openPage(backTarget, true));
     content.querySelector('[data-action=edit]')?.addEventListener('click', () => articleForm(article));
@@ -837,7 +975,7 @@ app.addEventListener('click', event => {
   const link = event.target.closest('a[data-article]');
   if (link && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
     event.preventDefault();
-    go(publicDemo ? link.hash.slice(1) : link.pathname, {fromDiagnosis: link.hasAttribute('data-diagnosis'), fromSaved: page === 'saved'});
+    go(publicDemo ? link.hash.slice(1) : link.pathname, {fromDiagnosis: link.hasAttribute('data-diagnosis'), fromSaved: page === 'saved', fromRoute: page === 'routes'});
   }
 });
 window.addEventListener('popstate', () => {

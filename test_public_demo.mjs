@@ -104,3 +104,21 @@ test('Bookmarks remain in the browser and belong to the signed-in demo account',
   await later('/articles/1/bookmark','PATCH',{saved:false});
   assert.equal((await later('/articles?saved=1')).length,0);
 });
+
+test('Learning routes can be ordered by an editor and progress is personal', async () => {
+  const request = browser();
+  await login(request,'editor');
+  const {id} = await request('/learning-routes','POST',{title:'Перші кроки',steps:[2,1]});
+  const path = '/learning-routes/'+id;
+  await login(request,'reader');
+  const [route] = await request('/learning-routes');
+  assert.equal(route.steps.map(step => step.id).join(','),'2,1');
+  await request(path+'/progress','PATCH',{articleId:2,version:1,done:true});
+  assert.equal((await request('/learning-routes'))[0].steps[0].done,true);
+  await assert.rejects(()=>request(path,'PATCH',{title:'Зміна',steps:[1,2],revision:1}),{status:403});
+  await login(request,'editor');
+  assert.equal((await request('/learning-routes'))[0].steps[0].done,false);
+  await request(path,'PATCH',{title:'Перші кроки',steps:[1,2],revision:1});
+  await login(request,'reader');
+  assert.equal((await request('/learning-routes'))[0].steps[1].done,true);
+});

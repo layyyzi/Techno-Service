@@ -86,6 +86,24 @@ def in_progress_checklists(db, user_id):
     return result
 
 
+def learning_route_payload(db, user_id):
+    routes = {row['id']: {**dict(row), 'steps': []}
+              for row in db.execute('SELECT id, title, summary, revision FROM learning_routes ORDER BY id DESC')}
+    rows = db.execute('''SELECT s.route_id, a.id, a.title, a.archived, a.version,
+                                (p.article_version = a.version) AS done
+                         FROM learning_route_steps s JOIN articles a ON a.id = s.article_id
+                         LEFT JOIN learning_route_progress p ON p.route_id = s.route_id
+                             AND p.article_id = s.article_id AND p.user_id = ?
+                         ORDER BY s.route_id, s.position''', (user_id,))
+    for row in rows:
+        route = routes[row['route_id']]
+        available = not row['archived']
+        route['steps'].append({'id': row['id'], 'title': row['title'] if available else '',
+                               'version': row['version'] if available else None,
+                               'available': available, 'done': available and bool(row['done'])})
+    return list(routes.values())
+
+
 def token_hash(token):
     return hashlib.sha256(token.encode()).hexdigest()
 
@@ -335,6 +353,18 @@ class Handler(BaseHTTPRequestHandler):
             symptom = required_text(data, 'symptom', 'Опис проблеми', 1000)
             articles = db.execute(f'SELECT {ARTICLE_FIELDS} WHERE a.archived = 0').fetchall()
             return 200, {'matches': recommend([dict(row) for row in articles], device, model, symptom)}, None
+        if path == '/api/learning-routes' and method == 'GET':
+            return 200, learning_route_payload(db, user['id']), None
+        if path == '/api/learning-routes' and method == 'POST':
+            self.require_editor(can_edit)
+            return self.save_learning_route(db, data)
+        route = re.fullmatch(r'/api/learning-routes/(\d{1,15})(/progress)?', path)
+        if route and method == 'PATCH':
+            route_id = int(route[1])
+            if route[2]:
+                return self.mark_learning_step(db, route_id, user['id'], data)
+            self.require_editor(can_edit)
+            return self.save_learning_route(db, data, route_id)
         if path == '/api/checklists/in-progress' and method == 'GET':
             return 200, in_progress_checklists(db, user['id']), None
         if path == '/api/articles':
@@ -388,6 +418,60 @@ class Handler(BaseHTTPRequestHandler):
             if user_route and method == 'PATCH':
                 return self.change_role(db, int(user_route[1]), user, data)
         raise ApiError(404, 'Ресурс не знайдено.')
+
+    @staticmethod
+    def save_learning_route(db, data, route_id=None):
+        title = required_text(data, 'title', 'Назва', 120)
+        summary = required_text(data, 'summary', 'Опис', 500, optional=True)
+        steps = data.get('steps')
+        if (not isinstance(steps, list) or not 1 <= len(steps) <= 20
+                or any(type(step) is not int or not 1 <= step < 10**15 for step in steps)
+                or len(set(steps)) != len(steps)):
+            raise ApiError(400, 'Додай від 1 до 20 різних інструкцій.')
+        markers = ','.join('?' for _ in steps)
+        count = db.execute(f'SELECT COUNT(*) FROM articles WHERE archived = 0 AND id IN ({markers})',
+                           steps).fetchone()[0]
+        if count != len(steps):
+            raise ApiError(400, 'Обирай тільки доступні інструкції з цього простору.')
+        if route_id is None:
+            row = db.execute('INSERT INTO learning_routes (title, summary) VALUES (?, ?)', (title, summary))
+            route_id = row.lastrowid
+            status = 201
+        else:
+            row = db.execute('SELECT revision FROM learning_routes WHERE id = ?', (route_id,)).fetchone()
+            if row is None:
+                raise ApiError(404, 'Маршрут не знайдено.')
+            if type(data.get('revision')) is not int or row['revision'] != data['revision']:
+                raise ApiError(409, 'Маршрут уже змінено. Відкрий актуальну версію.')
+            db.execute('UPDATE learning_routes SET title = ?, summary = ?, revision = revision + 1 WHERE id = ?',
+                       (title, summary, route_id))
+            db.execute(f'DELETE FROM learning_route_steps WHERE route_id = ? AND article_id NOT IN ({markers})',
+                       (route_id, *steps))
+            status = 200
+        db.executemany('''INSERT INTO learning_route_steps (route_id, article_id, position) VALUES (?, ?, ?)
+                          ON CONFLICT (route_id, article_id) DO UPDATE SET position = excluded.position''',
+                       ((route_id, article_id, position) for position, article_id in enumerate(steps)))
+        return status, {'id': route_id}, None
+
+    @staticmethod
+    def mark_learning_step(db, route_id, user_id, data):
+        article_id, version, done = data.get('articleId'), data.get('version'), data.get('done')
+        if (type(article_id) is not int or not 1 <= article_id < 10**15
+                or type(version) is not int or type(done) is not bool):
+            raise ApiError(400, 'Перевір крок і стан виконання.')
+        step = db.execute('''SELECT a.version, a.archived FROM articles a
+                             JOIN learning_route_steps s ON s.article_id = a.id
+                             WHERE s.route_id = ? AND a.id = ?''', (route_id, article_id)).fetchone()
+        if not step or step['archived'] or step['version'] != version:
+            raise ApiError(409, 'Крок змінився або недоступний. Відкрий маршрут знову.')
+        key = (user_id, route_id, article_id)
+        if done:
+            db.execute('''INSERT INTO learning_route_progress (user_id, route_id, article_id, article_version)
+                          VALUES (?, ?, ?, ?) ON CONFLICT (user_id, route_id, article_id)
+                          DO UPDATE SET article_version = excluded.article_version''', (*key, version))
+        else:
+            db.execute('DELETE FROM learning_route_progress WHERE user_id = ? AND route_id = ? AND article_id = ?', key)
+        return 200, {'done': done}, None
 
     @staticmethod
     def manage_invitations(db, path, method, data, admin_id):

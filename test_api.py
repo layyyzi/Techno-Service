@@ -173,6 +173,36 @@ class KnowledgeBaseApiTests(unittest.TestCase):
         initialize(self.path)
         self.assertEqual(self.http('GET', f"/api/articles/{article['id']}", cookie=reader)[1]['title'], 'Пробний друк')
 
+    def test_learning_routes_preserve_order_and_keep_progress_private(self):
+        editor = self.login('editor')
+        reader = self.login('reader')
+        path = '/api/learning-routes'
+        draft = {'title': 'Перший день', 'summary': 'Дві інструкції для початку', 'steps': [3, 1]}
+        self.assertEqual(self.http('POST', path, draft, reader)[0], 403)
+        self.assertEqual(self.http('POST', path, {**draft, 'steps': [1, 1]}, editor)[0], 400)
+        status, route, _ = self.http('POST', path, draft, editor)
+        self.assertEqual(status, 201)
+        route_path = f"{path}/{route['id']}"
+        enrolled = self.http('GET', path, cookie=reader)[1][0]
+        self.assertEqual([step['id'] for step in enrolled['steps']], [3, 1])
+        self.assertEqual(self.http('PATCH', route_path + '/progress',
+                                  {'articleId': 3, 'version': 1, 'done': True}, reader)[0], 200)
+        reader = self.login('reader')
+        self.assertTrue(self.http('GET', path, cookie=reader)[1][0]['steps'][0]['done'])
+        self.assertFalse(self.http('GET', path, cookie=editor)[1][0]['steps'][0]['done'])
+        self.assertEqual(self.http('PATCH', route_path, {**draft, 'steps': [1, 3], 'revision': 1}, editor)[0], 200)
+        reordered = self.http('GET', path, cookie=reader)[1][0]
+        self.assertEqual([(step['id'], step['done']) for step in reordered['steps']], [(1, False), (3, True)])
+        self.assertEqual(self.http('PATCH', route_path, {**draft, 'revision': 1}, editor)[0], 409)
+        updated_article = self.http('GET', '/api/articles/3', cookie=editor)[1]
+        self.assertEqual(self.http('PATCH', '/api/articles/3', updated_article, editor)[0], 200)
+        self.assertFalse(self.http('GET', path, cookie=reader)[1][0]['steps'][1]['done'])
+        self.assertEqual(self.http('PATCH', route_path + '/progress',
+                                  {'articleId': 3, 'version': 1, 'done': True}, reader)[0], 409)
+        self.assertEqual(self.http('PATCH', '/api/articles/1/archive', {'archived': True}, editor)[0], 200)
+        hidden = self.http('GET', path, cookie=reader)[1][0]['steps'][0]
+        self.assertEqual((hidden['available'], hidden['title']), (False, ''))
+
     def test_bookmarks_are_private_persistent_and_hide_archived_articles(self):
         reader = self.login('reader')
         editor = self.login('editor')

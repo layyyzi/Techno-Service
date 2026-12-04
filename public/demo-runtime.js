@@ -36,6 +36,7 @@
       if (!saved) return clone(seed.data);
       const parsed = JSON.parse(saved);
       if (parsed.schema !== 1) fail(409, 'Версія даних у браузері не підтримується.');
+      parsed.learningRoutes ??= clone(seed.data.learningRoutes || []);
       return parsed;
     } catch (error) {
       if (error.status) throw error;
@@ -116,6 +117,72 @@
     }
     return matches.sort((a, b) => b.score - a.score || b.article.id - a.article.id).slice(0, 5).map(item => item.article);
   }
+  function routeProgressKey(userId, routeId, articleId) {
+    return [userId, routeId, articleId].join(':');
+  }
+  function learningRoutes(state, user) {
+    return (state.learningRoutes || []).slice().reverse().map(route => ({
+      ...route,
+      steps:route.steps.map(id => {
+        const article = state.articles.find(item => item.id === id);
+        const available = Boolean(article && !article.archived);
+        const done = state.learningRouteProgress?.[routeProgressKey(user.id, route.id, id)];
+        return {id, title:available ? article.title : '', version:available ? article.version : null,
+          available, done:available && done === article.version};
+      }),
+    }));
+  }
+  function handleLearningRoute(state, user, route, method, data) {
+    const root = route === '/learning-routes';
+    const routePath = /^\/learning-routes\/(\d{1,15})(\/progress)?$/.exec(route);
+    if (root && method === 'GET') return learningRoutes(state, user);
+    if ((!root || method !== 'POST') && (!routePath || method !== 'PATCH')) {
+      fail(404, 'Ресурс не знайдено.');
+    }
+    const all = state.learningRoutes ??= [];
+    const item = routePath && all.find(record => record.id === Number(routePath[1]));
+    if (routePath?.[2]) {
+      const {articleId, version, done} = data;
+      if (!Number.isSafeInteger(articleId) || articleId < 1 || articleId >= 10**15 ||
+          !Number.isInteger(version) || typeof done !== 'boolean') fail(400, 'Перевір крок і стан виконання.');
+      const article = state.articles.find(record => record.id === articleId);
+      if (!item?.steps.includes(articleId) || !article || article.archived || article.version !== version) {
+        fail(409, 'Крок змінився або недоступний. Відкрий маршрут знову.');
+      }
+      const progress = state.learningRouteProgress ??= {};
+      const key = routeProgressKey(user.id, item.id, articleId);
+      if (done) progress[key] = version;
+      else delete progress[key];
+      save(state);
+      return {done};
+    }
+    requireEditor(user);
+    const title = text(data, 'title', 120);
+    const summary = text(data, 'summary', 500, true);
+    const {steps} = data;
+    if (!Array.isArray(steps) || steps.length < 1 || steps.length > 20 || new Set(steps).size !== steps.length ||
+        steps.some(id => !Number.isSafeInteger(id) || id < 1 || id >= 10**15)) {
+      fail(400, 'Додай від 1 до 20 різних інструкцій.');
+    }
+    if (steps.some(id => !state.articles.some(record => record.id === id && !record.archived))) {
+      fail(400, 'Обирай тільки доступні інструкції з цього простору.');
+    }
+    if (!routePath) {
+      const id = (all.at(-1)?.id || 0) + 1;
+      all.push({id, title, summary, steps:[...steps], revision:1});
+      save(state);
+      return {id};
+    }
+    if (!item) fail(404, 'Маршрут не знайдено.');
+    if (item.revision !== data.revision) fail(409, 'Маршрут уже змінено. Відкрий актуальну версію.');
+    for (const key of Object.keys(state.learningRouteProgress || {})) {
+      const [, routeId, articleId] = key.split(':').map(Number);
+      if (routeId === item.id && !steps.includes(articleId)) delete state.learningRouteProgress[key];
+    }
+    Object.assign(item, {title, summary, steps:[...steps], revision:item.revision + 1});
+    save(state);
+    return {id:item.id};
+  }
   async function request(path, method = 'GET', data = {}) {
     const url = new URL(path, 'https://demo.invalid');
     const route = url.pathname;
@@ -131,6 +198,7 @@
     if (route === '/session' && method === 'GET') return {user:clone(user), categories:seed.categories, devices:seed.devices};
     if (route === '/logout' && method === 'POST') {sessionStorage.removeItem(sessionKey); return {ok:true};}
     if (route === '/diagnose' && method === 'POST') return {matches:recommendations(state, data)};
+    if (/^\/learning-routes(?:\/|$)/.test(route)) return handleLearningRoute(state, user, route, method, data);
     if (route === '/checklists/in-progress' && method === 'GET') return clone(inProgress(state, user));
     if (route === '/articles' && method === 'GET') {
       const archived = url.searchParams.get('archived') === '1';

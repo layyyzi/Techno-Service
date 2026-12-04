@@ -99,6 +99,9 @@ class CompanyWorkspaceTests(unittest.TestCase):
         self.assertEqual(self.request(south, '/api/articles', session=south_session)[:2], (200, []))
         self.assertEqual(self.request(south, path, session=south_session)[0], 404)
         self.assertEqual(self.request(south, '/api/articles', 'POST', article, south_session)[0], 400)
+        self.assertEqual(self.request(north, '/api/learning-routes', 'POST',
+                                      {'title': 'Новачок', 'steps': [created['id']]}, north_session)[0], 201)
+        self.assertEqual(self.request(south, '/api/learning-routes', session=south_session)[:2], (200, []))
         self.assertEqual(self.request(south, '/api/session', session=north_session)[0], 401)
         self.assertEqual(self.request(self.primary_origin, '/api/session', session=north_session)[0], 401)
 

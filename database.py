@@ -37,6 +37,26 @@ CREATE TABLE IF NOT EXISTS versions (
     user_id INTEGER NOT NULL REFERENCES users(id), created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (article_id, version)
 );
+CREATE TABLE IF NOT EXISTS learning_routes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    title TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    revision INTEGER NOT NULL DEFAULT 1
+);
+CREATE TABLE IF NOT EXISTS learning_route_steps (
+    route_id INTEGER NOT NULL REFERENCES learning_routes(id) ON DELETE CASCADE,
+    article_id INTEGER NOT NULL REFERENCES articles(id) ON DELETE CASCADE,
+    position INTEGER NOT NULL CHECK (position >= 0),
+    PRIMARY KEY (route_id, article_id)
+);
+CREATE TABLE IF NOT EXISTS learning_route_progress (
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    route_id INTEGER NOT NULL,
+    article_id INTEGER NOT NULL,
+    article_version INTEGER NOT NULL,
+    PRIMARY KEY (user_id, route_id, article_id),
+    FOREIGN KEY (route_id, article_id) REFERENCES learning_route_steps(route_id, article_id) ON DELETE CASCADE
+);
 CREATE TABLE IF NOT EXISTS bookmarks (
     user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     article_id INTEGER NOT NULL REFERENCES articles(id) ON DELETE CASCADE,
