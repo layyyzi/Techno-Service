@@ -173,6 +173,42 @@ class KnowledgeBaseApiTests(unittest.TestCase):
         initialize(self.path)
         self.assertEqual(self.http('GET', f"/api/articles/{article['id']}", cookie=reader)[1]['title'], 'Пробний друк')
 
+    def test_personal_checklist_can_resume_and_is_bound_to_the_article_version(self):
+        editor = self.login('editor')
+        reader = self.login('reader')
+        document = {'title': 'Підготовка стенда', 'category': 'Обладнання',
+                    'body': 'Перед початком\r\n- [ ] Підготуй станцію\r\n- [ ] Збережи звіт'}
+        status, article, _ = self.http('POST', '/api/articles', document, editor)
+        self.assertEqual(status, 201)
+        path = f"/api/articles/{article['id']}"
+        queue = '/api/checklists/in-progress'
+        steps = self.http('GET', path, cookie=reader)[1]['checklist']
+        self.assertEqual([(step['line'], step['done']) for step in steps], [(1, False), (2, False)])
+        self.assertEqual(self.http('GET', queue, cookie=reader)[1], [])
+        toggle = {'version': 1, 'line': 1, 'done': True}
+        self.assertEqual(self.http('PATCH', path + '/checklist', {**toggle, 'line': 0}, reader)[0], 400)
+        self.assertEqual(self.http('PATCH', path + '/checklist', toggle, reader)[0], 200)
+        self.assertEqual(self.http('PATCH', path + '/checklist', toggle, reader)[0], 200)
+        self.assertFalse(self.http('GET', path, cookie=editor)[1]['checklist'][0]['done'])
+        self.assertEqual(self.http('GET', queue, cookie=editor)[1], [])
+        # Another authenticated session for the same reader sees the saved progress.
+        reader = self.login('reader')
+        self.assertTrue(self.http('GET', path, cookie=reader)[1]['checklist'][0]['done'])
+        self.assertEqual(self.http('GET', queue, cookie=reader)[1], [
+            {'id': article['id'], 'title': document['title'], 'category': 'Обладнання', 'completed': 1, 'total': 2}])
+        self.assertEqual(self.http('PATCH', path + '/checklist', {**toggle, 'line': 2}, reader)[0], 200)
+        self.assertEqual(self.http('GET', queue, cookie=reader)[1], [])
+        self.assertEqual(self.http('PATCH', path + '/checklist', {**toggle, 'line': 2, 'done': False}, reader)[0], 200)
+        self.assertEqual(self.http('GET', queue, cookie=reader)[1][0]['completed'], 1)
+        self.assertEqual(self.http('PATCH', path + '/archive', {'archived': True}, editor)[0], 200)
+        self.assertEqual(self.http('GET', queue, cookie=reader)[1], [])
+        self.assertEqual(self.http('PATCH', path + '/checklist', toggle, editor)[0], 409)
+        self.assertEqual(self.http('PATCH', path + '/archive', {'archived': False}, editor)[0], 200)
+        self.assertEqual(self.http('PATCH', path, {**document, 'body': '- [ ] Перевір нову версію', 'version': 1}, editor)[0], 200)
+        self.assertEqual(self.http('PATCH', path + '/checklist', toggle, reader)[0], 409)
+        self.assertFalse(self.http('GET', path, cookie=reader)[1]['checklist'][0]['done'])
+        self.assertEqual(self.http('GET', queue, cookie=reader)[1], [])
+
     def test_search_case_category_and_no_matches(self):
         reader = self.login('reader')
         for query in ('принтер', 'ПРИНТЕР', 'драйвер'):

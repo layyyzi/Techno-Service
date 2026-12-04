@@ -68,3 +68,23 @@ test('Reader reports and admin role changes are local to the demo', async () => 
   await login(request,'editor');
   await assert.rejects(()=>request('/articles','POST',{}),{status:403});
 });
+
+test('Checklist progress survives a new browser tab and is scoped to the demo account and revision', async () => {
+  const storage = new Map();
+  const first = browser(storage);
+  await login(first,'editor');
+  const article = await first('/articles','POST',{title:'Робочий порядок',body:'Опис\n- [ ] Крок один\n- [ ] Крок два',category:'Обладнання'});
+  const path = '/articles/' + article.id;
+  await login(first,'reader');
+  assert.equal((await first(path)).checklist[0].line,1);
+  await first(path+'/checklist','PATCH',{version:1,line:1,done:true});
+  const otherTab = browser(storage);
+  await login(otherTab,'reader');
+  assert.equal((await otherTab(path)).checklist[0].done,true);
+  assert.equal((await otherTab('/checklists/in-progress'))[0].completed,1);
+  await login(otherTab,'editor');
+  assert.equal((await otherTab(path)).checklist[0].done,false);
+  await otherTab(path,'PATCH',{...article,body:'- [ ] Новий крок'});
+  await assert.rejects(()=>first(path+'/checklist','PATCH',{version:1,line:1,done:true}),{status:409});
+  assert.equal((await first(path)).checklist[0].done,false);
+});

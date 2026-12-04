@@ -267,6 +267,7 @@ function renderLibrary(archived) {
     '<section class="' + (archived ? 'section-head' : 'hero') + '">' + intro +
     (archived ? '' : '<div class="hero-art" aria-hidden="true"><span></span><span></span><span>' + icon('file') + '</span></div>') +
     '<label class="searchbox">' + icon('search') + '<span class="visually-hidden">Пошук інструкцій</span><input type="search" id="search" value="' + escapeText(search) + '" placeholder="Пошук за назвою або ключовими словами" maxlength="150"></label></section>' +
+    (archived ? '' : '<section id="resume-checklists" class="resume-section" hidden></section>') +
     '<div class="toolbar"><div><h2>' + (archived ? 'Архівовані матеріали' : 'Інструкції') + '</h2><p class="count" id="count" aria-live="polite"></p></div><div class="filter-row" aria-label="Категорії">' + filters + '</div></div>' +
     '<div id="results" aria-busy="true"><p class="empty">Завантаження інструкцій…</p></div>',
     { create: !archived && canEdit() });
@@ -283,6 +284,23 @@ function renderLibrary(archived) {
     updateList(archived);
   }));
   updateList(archived);
+  if (!archived) void renderResumeChecklists();
+}
+
+async function renderResumeChecklists() {
+  const section = app.querySelector('#resume-checklists');
+  try {
+    const items = await request('/checklists/in-progress');
+    if (!section.isConnected || !items.length) return;
+    section.innerHTML = '<h2>Продовжити роботу</h2><p class="muted">Твої незавершені чеклісти</p><div class="resume-grid">' +
+      items.map(item => '<a class="resume-card" data-article href="' + articleHref(item.id) + '">' +
+        '<span class="resume-category">' + escapeText(item.category) + '</span><strong>' + escapeText(item.title) + '</strong>' +
+        '<progress value="' + item.completed + '" max="' + item.total + '" aria-label="Прогрес"></progress>' +
+        '<span class="resume-count">' + item.completed + ' із ' + item.total + ' кроків</span></a>').join('') + '</div>';
+    section.hidden = false;
+  } catch {
+    // The instruction list remains usable if the optional resume panel is unavailable.
+  }
 }
 
 async function updateList(archived) {
@@ -420,6 +438,74 @@ function supportForm() {
   });
 }
 
+function checklistCount(done, total) {
+  return done === total ? 'Усі кроки виконано' : 'Виконано ' + done + ' із ' + total;
+}
+
+function renderInstructionBody(article) {
+  const steps = article.checklist || [];
+  if (!steps.length) return '<div class="panel article-body">' + escapeText(article.body) + '</div>';
+  const byLine = new Map(steps.map(step => [step.line, step]));
+  const done = steps.filter(step => step.done).length;
+  return '<section class="panel article-body with-checklist" id="article-checklist">' +
+    '<header class="checklist-status"><div><h2>Чекліст виконання</h2><p id="checklist-count" aria-live="polite">' + checklistCount(done, steps.length) + '</p></div>' +
+    '<progress id="checklist-progress" value="' + done + '" max="' + steps.length + '" aria-label="Прогрес чекліста"></progress></header>' +
+    article.body.split('\n').map((line, index) => {
+      const step = byLine.get(index);
+      if (!step) return '<div class="instruction-line">' + escapeText(line) + '</div>';
+      return '<label class="checklist-step"><input type="checkbox" data-step="' + step.line + '"' +
+        (step.done ? ' checked' : '') + (article.archived ? ' disabled' : '') + '><span>' + escapeText(step.text) + '</span></label>';
+    }).join('') + '<p id="checklist-error" class="error" role="alert" hidden></p></section>';
+}
+
+function bindChecklist(content, article) {
+  const section = content.querySelector('#article-checklist');
+  if (!section || article.archived) return;
+  const inputs = [...section.querySelectorAll('[data-step]')];
+  const errorBox = section.querySelector('#checklist-error');
+  let saved = new Map(article.checklist.map(step => [step.line, step.done]));
+  const pending = new Map();
+  let saving = false;
+  section.addEventListener('change', event => {
+    const input = event.target.closest('[data-step]');
+    if (!input) return;
+    pending.set(Number(input.dataset.step), input.checked);
+    if (!saving) void savePending();
+  });
+
+  async function savePending() {
+    saving = true;
+    section.setAttribute('aria-busy', 'true');
+    errorBox.hidden = true;
+    try {
+      while (section.isConnected && pending.size) {
+        const [line, done] = pending.entries().next().value;
+        pending.delete(line);
+        const {checklist} = await request('/articles/' + article.id + '/checklist', 'PATCH',
+          {version:article.version, line, done});
+        saved = new Map(checklist.map(step => [step.line, step.done]));
+        for (const control of inputs) {
+          const key = Number(control.dataset.step);
+          control.checked = pending.has(key) ? pending.get(key) : saved.get(key);
+        }
+        const completed = checklist.filter(step => step.done).length;
+        section.querySelector('#checklist-progress').value = completed;
+        section.querySelector('#checklist-count').textContent = checklistCount(completed, checklist.length);
+      }
+    } catch (error) {
+      pending.clear();
+      if (section.isConnected) {
+        for (const control of inputs) control.checked = saved.get(Number(control.dataset.step));
+        errorBox.textContent = error.message;
+        errorBox.hidden = false;
+      }
+    } finally {
+      saving = false;
+      section.setAttribute('aria-busy', 'false');
+    }
+  }
+}
+
 async function renderDetail(articleId, id) {
   page = 'detail';
   renderShell('Інструкція', '<p class="empty">Завантаження інструкції…</p>');
@@ -435,12 +521,13 @@ async function renderDetail(articleId, id) {
       escapeText(devices[article.device] || 'Загальна інструкція') + '</dd></div><div><dt>Моделі</dt><dd>' +
       escapeText(article.model || 'Загальні дії для цього типу') + '</dd></div>' +
       (article.symptoms ? '<div><dt>Симптоми</dt><dd>' + escapeText(article.symptoms) + '</dd></div>' : '') + '</dl>' : '') +
-      '<div class="panel article-body">' + escapeText(article.body) + '</div><div class="row detail-actions">' +
+      renderInstructionBody(article) + '<div class="row detail-actions">' +
       '<button class="button" data-action="history">' + icon('history') + 'Історія версій</button>' +
       (!article.archived ? '<button class="button" data-action="report">' + icon('flag') + 'Повідомити про неточність</button>' : '') +
       (canEdit() && !article.archived ? '<button class="button" data-action="edit">' + icon('edit') + 'Редагувати</button>' : '') +
       (canEdit() ? '<button class="button" data-action="archive">' + icon('archive') + (article.archived ? 'Повернути з архіву' : 'Архівувати') + '</button>' : '') +
       '</div></article>';
+    bindChecklist(content, article);
     const fromDiagnosis = history.state?.fromDiagnosis;
     const backTarget = fromDiagnosis ? 'diagnostics' : (article.archived ? 'archive' : 'articles');
     const back = content.querySelector('#back');
@@ -481,6 +568,8 @@ function articleForm(article = {}) {
       '<option' + (article.category === value ? ' selected' : '') + '>' + escapeText(value) + '</option>').join('') + '</select></label>' +
     '<label class="field">Ключові слова<input name="keywords" value="' + escapeText(article.keywords) + '" placeholder="Через кому" maxlength="240"></label>' +
     '<label class="field">Текст інструкції<textarea name="body" rows="8" required maxlength="15000">' + escapeText(article.body) + '</textarea></label>' +
+    '<div class="checklist-author"><button type="button" class="button compact" id="insert-checklist">' + icon('plus') +
+    'Додати шаблон чекліста</button><small class="muted">Почни рядок із <code>- [ ]</code>, щоб він став кроком.</small></div>' +
     '<fieldset class="context-fields"><legend>Для підбору за проблемою</legend><div class="fields">' +
     '<label class="field">Тип обладнання<select name="device">' + deviceOptions(article.device, true) + '</select></label>' +
     '<label class="field">Моделі (через кому, за потреби)<input name="model" maxlength="160" value="' + escapeText(article.model) + '" placeholder="Порожнє поле — загальні дії для цього типу"></label>' +
@@ -498,6 +587,17 @@ function articleForm(article = {}) {
         await renderLocation();
       }
     });
+  dialog.querySelector('#insert-checklist').addEventListener('click', () => {
+    const body = dialog.querySelector('[name=body]');
+    const start = body.value.length;
+    const addition = (start ? '\n\n' : '') + '- [ ] Виконай перший крок\n- [ ] Перевір результат\n- [ ] Зафіксуй завершення';
+    if (start + addition.length > body.maxLength) {
+      notify('Скороти текст інструкції, щоб додати чекліст.');
+      return;
+    }
+    body.setRangeText(addition, start, start, 'start');
+    body.focus();
+  });
   dialog.querySelector('[name=title]').focus();
 }
 

@@ -49,6 +49,43 @@ def required_text(data, key, label, limit, optional=False, trim=True):
     return value
 
 
+def checklist_steps(body):
+    steps = []
+    for line_number, line in enumerate(body.split('\n')):
+        match = re.fullmatch(r'[ \t]*-[ \t]+\[ \][ \t]+(.+)', line.rstrip('\r'))
+        if match and (text := match[1].strip()):
+            steps.append({'line': line_number, 'text': text})
+    return steps
+
+
+def article_checklist(db, article, user_id):
+    steps = checklist_steps(article['body'])
+    if steps:
+        rows = db.execute('''SELECT step FROM checklist_progress
+                             WHERE user_id = ? AND article_id = ? AND version = ?''',
+                          (user_id, article['id'], article['version']))
+        completed = {row['step'] for row in rows}
+        for step in steps:
+            step['done'] = step['line'] in completed
+    return steps
+
+
+def in_progress_checklists(db, user_id):
+    rows = db.execute('''SELECT a.id, a.title, a.category, a.body, COUNT(*) AS completed
+                         FROM checklist_progress p JOIN articles a ON a.id = p.article_id
+                         WHERE p.user_id = ? AND a.archived = 0 AND p.version = a.version
+                         GROUP BY a.id ORDER BY MAX(p.updated_at) DESC, a.id DESC''', (user_id,))
+    result = []
+    for row in rows:
+        total = len(checklist_steps(row['body']))
+        if 0 < row['completed'] < total:
+            result.append({'id': row['id'], 'title': row['title'], 'category': row['category'],
+                           'completed': row['completed'], 'total': total})
+            if len(result) == 8:
+                break
+    return result
+
+
 def token_hash(token):
     return hashlib.sha256(token.encode()).hexdigest()
 
@@ -298,6 +335,8 @@ class Handler(BaseHTTPRequestHandler):
             symptom = required_text(data, 'symptom', 'Опис проблеми', 1000)
             articles = db.execute(f'SELECT {ARTICLE_FIELDS} WHERE a.archived = 0').fetchall()
             return 200, {'matches': recommend([dict(row) for row in articles], device, model, symptom)}, None
+        if path == '/api/checklists/in-progress' and method == 'GET':
+            return 200, in_progress_checklists(db, user['id']), None
         if path == '/api/articles':
             if method == 'GET':
                 archived = query.get('archived', ['0'])[0] == '1'
@@ -312,7 +351,7 @@ class Handler(BaseHTTPRequestHandler):
                 save_version(db, row.lastrowid, user['id'])
                 return 201, self.get_article(db, row.lastrowid, can_edit), None
 
-        article_route = re.fullmatch(r'/api/articles/(\d{1,15})(?:/(versions|archive|reports))?', path)
+        article_route = re.fullmatch(r'/api/articles/(\d{1,15})(?:/(versions|archive|reports|checklist))?', path)
         if article_route:
             article_id, action = article_route.groups()
             article_id = int(article_id)
@@ -452,6 +491,8 @@ class Handler(BaseHTTPRequestHandler):
     def article_fields(self, data, previous=None):
         title = required_text(data, 'title', 'Назва', 140)
         body = required_text(data, 'body', 'Текст інструкції', 15_000)
+        if len(checklist_steps(body)) > 100:
+            raise ApiError(400, 'У чеклісті може бути не більше 100 кроків.')
         previous = previous or {}
         category = data.get('category') or previous.get('category') or self.categories[0]
         if category not in self.categories and category != previous.get('category'):
@@ -468,7 +509,21 @@ class Handler(BaseHTTPRequestHandler):
     def article_action(self, db, article_id, action, article, user, can_edit, data):
         method = self.command
         if action is None and method == 'GET':
-            return 200, article, None
+            return 200, {**article, 'checklist': article_checklist(db, article, user['id'])}, None
+        if action == 'checklist' and method == 'PATCH':
+            if article['archived'] or type(data.get('version')) is not int or data['version'] != article['version']:
+                raise ApiError(409, 'Інструкцію змінено або архівовано. Відкрий її знову.')
+            line, done = data.get('line'), data.get('done')
+            if (type(line) is not int or type(done) is not bool
+                    or not any(step['line'] == line for step in checklist_steps(article['body']))):
+                raise ApiError(400, 'Такого кроку в чеклісті немає.')
+            key = (user['id'], article_id, article['version'], line)
+            if done:
+                db.execute('''INSERT INTO checklist_progress (user_id, article_id, version, step) VALUES (?, ?, ?, ?)
+                              ON CONFLICT (user_id, article_id, version, step) DO UPDATE SET updated_at = CURRENT_TIMESTAMP''', key)
+            else:
+                db.execute('DELETE FROM checklist_progress WHERE user_id = ? AND article_id = ? AND version = ? AND step = ?', key)
+            return 200, {'checklist': article_checklist(db, article, user['id'])}, None
         if action is None and method == 'PATCH':
             self.require_editor(can_edit)
             if article['archived']:
@@ -479,6 +534,7 @@ class Handler(BaseHTTPRequestHandler):
             db.execute('''UPDATE articles SET title = ?, category = ?, keywords = ?, body = ?, device = ?, model = ?, symptoms = ?,
                           version = version + 1, updated_at = CURRENT_TIMESTAMP WHERE id = ?''',
                        (*fields, article_id))
+            db.execute('DELETE FROM checklist_progress WHERE article_id = ?', (article_id,))
             save_version(db, article_id, user['id'])
             return 200, self.get_article(db, article_id, can_edit), None
         if action == 'versions' and method == 'GET':

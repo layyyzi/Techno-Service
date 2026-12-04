@@ -37,6 +37,16 @@ CREATE TABLE IF NOT EXISTS versions (
     user_id INTEGER NOT NULL REFERENCES users(id), created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (article_id, version)
 );
+CREATE TABLE IF NOT EXISTS checklist_progress (
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    article_id INTEGER NOT NULL,
+    version INTEGER NOT NULL,
+    step INTEGER NOT NULL CHECK (step >= 0),
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (user_id, article_id, version, step),
+    FOREIGN KEY (article_id, version) REFERENCES versions(article_id, version)
+);
+CREATE INDEX IF NOT EXISTS checklist_progress_article ON checklist_progress(article_id);
 CREATE TABLE IF NOT EXISTS reports (
     id INTEGER PRIMARY KEY, article_id INTEGER NOT NULL REFERENCES articles(id),
     user_id INTEGER NOT NULL REFERENCES users(id), message TEXT NOT NULL,
@@ -67,9 +77,9 @@ DEMO_ARTICLES = (
      '3. За потреби додай знімок екрана без конфіденційних даних.\n\nЗбережи номер заявки для подальшого уточнення.'),
     ('Підготовка робочого місця', 'Обладнання', 'монітор, периферія, робоча станція',
      'Перевір комплектність обладнання та підключення живлення.\n\n'
-     '1. Під’єднай монітор, клавіатуру й мишу.\n'
-     '2. Увімкни комп’ютер і перевір зображення та звук.\n'
-     '3. Повідом відповідального, якщо якогось пристрою бракує.'),
+     '- [ ] Під’єднай монітор, клавіатуру й мишу.\n'
+     '- [ ] Увімкни комп’ютер і перевір зображення та звук.\n'
+     '- [ ] Повідом відповідального, якщо якогось пристрою бракує.'),
     ('Перевірка доступу до спільної папки', 'Мережі', 'спільна папка, файловий ресурс, доступ',
      'Підключись до дозволеної навчальної мережі та відкрий адресу папки, надану адміністратором.\n\n'
      'Якщо Windows повідомляє про відмову в доступі, надішли в підтримку назву ресурсу й опис роботи, для якої потрібен доступ.'),

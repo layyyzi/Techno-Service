@@ -22,9 +22,11 @@
     const category = merged.category || seed.categories[0];
     const device = merged.device || '';
     if (!seed.categories.includes(category) || (device && !seed.devices[device])) fail(400, 'Обери значення зі списку.');
+    const body = text(merged, 'body', 15000);
+    if (checklistSteps(body).length > 100) fail(400, 'У чеклісті може бути не більше 100 кроків.');
     return {
       title:text(merged, 'title', 140), category, keywords:text(merged, 'keywords', 240, true),
-      body:text(merged, 'body', 15000), device, model:text(merged, 'model', 160, true),
+      body, device, model:text(merged, 'model', 160, true),
       symptoms:text(merged, 'symptoms', 500, true),
     };
   }
@@ -55,6 +57,33 @@
   function version(state, article, user) {
     state.versions[article.id] ??= [];
     state.versions[article.id].unshift({...clone(article), name:user.name, created_at:now()});
+  }
+  function checklistSteps(body) {
+    return body.split('\n').flatMap((line, index) => {
+      const match = /^[ \t]*-[ \t]+\[ \][ \t]+(.+)$/.exec(line.replace(/\r$/, ''));
+      const label = match?.[1].trim();
+      return label ? [{line:index, text:label}] : [];
+    });
+  }
+  function checklistKey(article, user) {
+    return user.id + ':' + article.id;
+  }
+  function checklist(state, article, user) {
+    const progress = state.checklistProgress?.[checklistKey(article, user)];
+    const done = progress?.version === article.version ? new Set(progress.done) : new Set();
+    return checklistSteps(article.body).map(step => ({...step, done:done.has(step.line)}));
+  }
+  function inProgress(state, user) {
+    return state.articles.filter(article => {
+      const progress = state.checklistProgress?.[checklistKey(article, user)];
+      return !article.archived && progress?.version === article.version && progress.done.length;
+    }).map(article => {
+      const steps = checklist(state, article, user);
+      return {id:article.id, title:article.title, category:article.category,
+        total:steps.length, completed:steps.filter(step => step.done).length,
+        updatedAt:state.checklistProgress[checklistKey(article, user)].updatedAt};
+    }).filter(item => item.completed > 0 && item.completed < item.total)
+      .sort((a, b) => b.updatedAt - a.updatedAt || b.id - a.id).slice(0, 8);
   }
   function recommendations(state, data) {
     if (!seed.devices[data.device]) fail(400, 'Обери тип обладнання.');
@@ -102,6 +131,7 @@
     if (route === '/session' && method === 'GET') return {user:clone(user), categories:seed.categories, devices:seed.devices};
     if (route === '/logout' && method === 'POST') {sessionStorage.removeItem(sessionKey); return {ok:true};}
     if (route === '/diagnose' && method === 'POST') return {matches:recommendations(state, data)};
+    if (route === '/checklists/in-progress' && method === 'GET') return clone(inProgress(state, user));
     if (route === '/articles' && method === 'GET') {
       const archived = url.searchParams.get('archived') === '1';
       if (archived) requireEditor(user);
@@ -121,11 +151,26 @@
       version(state, article, user);
       result = article;
     }
-    const articleRoute = /^\/articles\/(\d+)(?:\/(versions|archive|reports))?$/.exec(route);
+    const articleRoute = /^\/articles\/(\d+)(?:\/(versions|archive|reports|checklist))?$/.exec(route);
     if (articleRoute) {
       const article = articleById(state, articleRoute[1], user);
       const action = articleRoute[2];
-      if (!action && method === 'GET') return clone(article);
+      if (!action && method === 'GET') return clone({...article, checklist:checklist(state, article, user)});
+      if (action === 'checklist' && method === 'PATCH') {
+        if (article.archived || data.version !== article.version) fail(409, 'Інструкцію змінено або архівовано. Відкрий її знову.');
+        const steps = checklist(state, article, user);
+        if (!Number.isInteger(data.line) || typeof data.done !== 'boolean' || !steps.some(step => step.line === data.line)) {
+          fail(400, 'Такого кроку в чеклісті немає.');
+        }
+        const done = new Set(steps.filter(step => step.done).map(step => step.line));
+        if (data.done) done.add(data.line);
+        else done.delete(data.line);
+        state.checklistProgress ??= {};
+        const key = checklistKey(article, user);
+        if (done.size) state.checklistProgress[key] = {version:article.version, done:[...done], updatedAt:Date.now()};
+        else delete state.checklistProgress[key];
+        result = {checklist:checklist(state, article, user)};
+      }
       if (action === 'versions' && method === 'GET') return clone(state.versions[article.id] || []);
       if (!action && method === 'PATCH') {
         requireEditor(user);
