@@ -7,7 +7,8 @@ from tempfile import TemporaryDirectory
 from threading import Thread
 from unittest.mock import patch
 
-from server import create_server, load_company_workspaces
+from database import connect
+from server import create_server, load_company_workspaces, token_hash
 
 
 class CompanyWorkspaceTests(unittest.TestCase):
@@ -112,3 +113,58 @@ class CompanyWorkspaceTests(unittest.TestCase):
             load_company_workspaces(self.config, self.primary_origin, self.primary_db)
         with self.assertRaisesRegex(ValueError, 'requires a primary HTTPS origin'):
             load_company_workspaces(self.config, '', self.primary_db)
+
+    def issue(self, session, email='new-hire@example.test', role='reader'):
+        return self.request(self.north['origin'], '/api/invitations', 'POST',
+                            {'email': email, 'role': role}, session)
+
+    def accept(self, origin, token, **overrides):
+        fields = {'token': token, 'name': 'Новий працівник', 'password': 'separate-test-passphrase'}
+        return self.request(origin, '/api/invitations/accept', 'POST', {**fields, **overrides})
+
+    def test_invitation_is_single_use_and_bound_to_company(self):
+        self.start_server()
+        north, south = self.north['origin'], self.south['origin']
+        admin, _ = self.login(self.north)
+        self.assertEqual(self.issue(admin, role='admin')[0], 400)
+        status, invitation, _ = self.issue(admin)
+        self.assertEqual(status, 201)
+        with connect(self.root / 'north.sqlite3') as db:
+            self.assertEqual(db.execute('SELECT token_hash FROM invitations').fetchone()[0],
+                             token_hash(invitation['token']))
+        pending = self.request(north, '/api/invitations', session=admin)[1]
+        self.assertNotIn('token', pending[0])
+        self.assertNotIn('token_hash', pending[0])
+        self.assertEqual(self.accept(south, invitation['token'])[0], 404)
+        self.assertEqual(self.accept(north, invitation['token'], password='too-short')[0], 400)
+        self.assertEqual(self.accept(north, invitation['token'], role='admin')[:2],
+                         (201, {'email': 'new-hire@example.test'}))
+        self.assertEqual(self.accept(north, invitation['token'])[0], 404)
+        status, user, cookie = self.request(north, '/api/login', 'POST',
+                                            {'email': 'new-hire@example.test', 'password': 'separate-test-passphrase'})
+        self.assertEqual((status, user['user']['role']), (200, 'reader'))
+        worker = (cookie.split(';', 1)[0], user['csrfToken'])
+        self.assertEqual(self.issue(worker, 'other@example.test')[0], 403)
+        self.assertEqual(self.request(north, '/api/invitations', session=worker)[0], 403)
+        self.assertEqual(self.request(north, '/api/invitations', session=admin)[1], [])
+        self.assertEqual(self.issue(admin)[0], 409)
+
+    def test_renewed_revoked_and_expired_invitations_do_not_work(self):
+        self.start_server()
+        north = self.north['origin']
+        admin, _ = self.login(self.north)
+        first = self.issue(admin)[1]
+        replacement = self.issue(admin, role='editor')[1]
+        self.assertNotEqual(first['token'], replacement['token'])
+        self.assertEqual(self.accept(north, first['token'])[0], 404)
+        pending = self.request(north, '/api/invitations', session=admin)[1]
+        self.assertEqual([row['role'] for row in pending], ['editor'])
+        path = '/api/invitations/' + str(pending[0]['id'])
+        self.assertEqual(self.request(north, path, 'PATCH', {}, admin)[0], 200)
+        self.assertEqual(self.accept(north, replacement['token'])[0], 404)
+
+        expires = self.issue(admin)[1]
+        with connect(self.root / 'north.sqlite3') as db:
+            db.execute('UPDATE invitations SET expires = 0')
+        self.assertEqual(self.accept(north, expires['token'])[0], 404)
+        self.assertEqual(self.request(north, '/api/invitations', session=admin)[1], [])

@@ -16,12 +16,13 @@ from pathlib import Path
 from threading import Lock, Thread
 from urllib.parse import parse_qs, urlsplit
 
-from database import CATEGORIES, DEVICES, ROLES, connect, initialize, log_event, save_version, verify_password
+from database import CATEGORIES, DEVICES, ROLES, connect, hash_password, initialize, log_event, save_version, verify_password
 from diagnostics import recommend
 
 
 ROOT = Path(__file__).resolve().parent
 SESSION_SECONDS = 8 * 3600
+INVITATION_SECONDS = 48 * 3600
 COOKIE = 'knowledge_session'
 STATIC = {'/': ('index.html', 'text/html'), '/app.js': ('app.js', 'text/javascript'),
           '/style.css': ('style.css', 'text/css'), '/brand.png': ('brand.png', 'image/png')}
@@ -270,6 +271,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == '/api/login' and method == 'POST':
             return self.login(db, data, session)
 
+        if path == '/api/invitations/accept' and method == 'POST' and self.public_origin:
+            return self.accept_invitation(db, data)
         user = db.execute('''SELECT u.id, u.email, u.name, u.role FROM users u
                              JOIN sessions s ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires > ?''',
                           (token_hash(session), int(time.time()))).fetchone()
@@ -332,6 +335,10 @@ class Handler(BaseHTTPRequestHandler):
                 raise ApiError(404, 'Повідомлення не знайдено.')
             return 200, {'ok': True}, None
 
+        if self.public_origin and (path == '/api/invitations' or re.fullmatch(r'/api/invitations/\d{1,15}', path)):
+            if user['role'] != 'admin':
+                raise ApiError(403, 'Ця дія доступна адміністратору.')
+            return self.manage_invitations(db, path, method, data, user['id'])
         user_route = re.fullmatch(r'/api/users/(\d{1,15})', path)
         if path == '/api/users' or user_route:
             if user['role'] != 'admin':
@@ -342,6 +349,62 @@ class Handler(BaseHTTPRequestHandler):
             if user_route and method == 'PATCH':
                 return self.change_role(db, int(user_route[1]), user, data)
         raise ApiError(404, 'Ресурс не знайдено.')
+
+    @staticmethod
+    def manage_invitations(db, path, method, data, admin_id):
+        now = int(time.time())
+        if path == '/api/invitations' and method == 'GET':
+            rows = db.execute('SELECT id, email, role, expires FROM invitations WHERE expires > ? ORDER BY id DESC',
+                              (now,))
+            return 200, [dict(row) for row in rows], None
+        if path == '/api/invitations' and method == 'POST':
+            email = required_text(data, 'email', 'Електронна пошта', 254).lower()
+            if (not re.fullmatch(r'[^@\s]+@[^@\s]+', email) or email.endswith('@demo.test')):
+                raise ApiError(400, 'Укажи робочу електронну пошту.')
+            role = data.get('role')
+            if role not in ('editor', 'reader'):
+                raise ApiError(400, 'Обери роль читача або редактора.')
+            if db.execute('SELECT 1 FROM users WHERE email = ?', (email,)).fetchone():
+                raise ApiError(409, 'Обліковий запис із цією поштою вже існує.')
+            token = secrets.token_urlsafe(32)
+            db.execute('DELETE FROM invitations WHERE expires <= ? OR email = ?', (now, email))
+            expires = now + INVITATION_SECONDS
+            db.execute('INSERT INTO invitations (email, role, token_hash, expires) VALUES (?, ?, ?, ?)',
+                       (email, role, token_hash(token), expires))
+            log_event(db, 'invitation_created', admin_id)
+            return 201, {'token': token, 'expires': expires}, None
+        if path != '/api/invitations' and method == 'PATCH':
+            invitation_id = int(path.rsplit('/', 1)[1])
+            removed = db.execute('DELETE FROM invitations WHERE id = ? AND expires > ?', (invitation_id, now))
+            if not removed.rowcount:
+                raise ApiError(404, 'Активного запрошення не знайдено.')
+            log_event(db, 'invitation_revoked', admin_id)
+            return 200, {'ok': True}, None
+        raise ApiError(404, 'Ресурс не знайдено.')
+
+    @staticmethod
+    def accept_invitation(db, data):
+        token = data.get('token')
+        message = 'Запрошення недійсне. Попроси адміністратора надіслати нове.'
+        if not isinstance(token, str) or not re.fullmatch(r'[A-Za-z0-9_-]{43}', token):
+            raise ApiError(404, message)
+        invite = db.execute('SELECT id, email, role FROM invitations WHERE token_hash = ? AND expires > ?',
+                            (token_hash(token), int(time.time()))).fetchone()
+        if not invite:
+            raise ApiError(404, message)
+        name = required_text(data, 'name', 'Ім’я', 100)
+        password = required_text(data, 'password', 'Пароль', 128, trim=False)
+        if len(password) < 16 or not password.strip():
+            raise ApiError(400, 'Пароль має містити щонайменше 16 символів.')
+        if db.execute('SELECT 1 FROM users WHERE email = ?', (invite['email'],)).fetchone():
+            raise ApiError(409, 'Обліковий запис із цією поштою вже існує.')
+        salt = secrets.token_bytes(16)
+        user = db.execute('INSERT INTO users (email, name, role, salt, password_hash) VALUES (?, ?, ?, ?, ?)',
+                          (invite['email'], name, invite['role'], salt, hash_password(password, salt)))
+        # Both writes commit together in the request transaction.
+        db.execute('DELETE FROM invitations WHERE id = ?', (invite['id'],))
+        log_event(db, 'invitation_accepted', user.lastrowid)
+        return 201, {'email': invite['email']}, None
 
     def login(self, db, data, old_token):
         email = required_text(data, 'email', 'Електронна пошта', 254).lower()

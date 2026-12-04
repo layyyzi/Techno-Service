@@ -171,3 +171,7 @@ dialog::backdrop { background: #14244680; }
   .topbar { min-height: 54px; }
 }
 @media (max-width: 460px) { .cards { grid-template-columns: 1fr; } .topbar, .content { padding-inline: 14px; } .breadcrumbs span:first-child, .breadcrumbs span:nth-child(2) { display: none; } }
+
+#invite-employee { margin-top: 12px; }
+.invitation-section { margin-top: 28px; }
+.invitation-section h2 { font-size: 1.2rem; margin-bottom: 12px; }

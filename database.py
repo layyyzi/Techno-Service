@@ -18,6 +18,13 @@ CREATE TABLE IF NOT EXISTS users (
 CREATE TABLE IF NOT EXISTS sessions (
     token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id), expires INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS invitations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    email TEXT NOT NULL UNIQUE,
+    role TEXT NOT NULL CHECK (role IN ('editor', 'reader')),
+    token_hash TEXT NOT NULL UNIQUE,
+    expires INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS articles (
     id INTEGER PRIMARY KEY, title TEXT NOT NULL, category TEXT NOT NULL,
     keywords TEXT NOT NULL, body TEXT NOT NULL, author_id INTEGER NOT NULL REFERENCES users(id),

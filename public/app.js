@@ -131,6 +131,39 @@ function renderLogin() {
   });
 }
 
+function renderInvitation(token) {
+  renderId++;
+  closeDialog();
+  app.innerHTML = '<main class="login"><section class="login-side">' + brand +
+    '<div><h1>Приєднуйся до команди</h1><p>Створи обліковий запис, щоб отримати доступ до робочої бази знань.</p></div></section>' +
+    '<section class="login-main"><div class="login-card">' +
+    (workspaceName ? '<div class="workspace-label"><span>Робочий простір</span><strong>' + escapeText(workspaceName) + '</strong></div>' : '') +
+    '<h2>Прийняти запрошення</h2><p class="muted">Вкажи ім’я та придумай пароль від 16 символів.</p>' +
+    '<form class="fields"><label class="field">Ім’я<input name="name" autocomplete="name" maxlength="100" required></label>' +
+    '<label class="field">Новий пароль<input name="password" type="password" autocomplete="new-password" minlength="16" maxlength="128" required></label>' +
+    '<label class="field">Повтори пароль<input name="repeatPassword" type="password" autocomplete="new-password" minlength="16" maxlength="128" required></label>' +
+    '<p class="error" role="alert" hidden></p><button type="submit" class="button primary">Створити обліковий запис</button>' +
+    '<button type="button" class="button" id="invite-back">До входу</button></form></div></section></main>';
+  app.querySelector('#invite-back').addEventListener('click', () => start());
+  bindForm(app.querySelector('form'), async ({name, password, repeatPassword}) => {
+    if (password !== repeatPassword) throw new Error('Паролі не збігаються.');
+    const {email} = await request('/invitations/accept', 'POST', {token, name, password});
+    currentUser = null;
+    csrfToken = '';
+    renderLogin();
+    app.querySelector('[name="email"]').value = email;
+    app.querySelector('[name="password"]').focus();
+    notify('Обліковий запис створено. Тепер увійди зі своїм паролем.');
+  });
+}
+
+function takeInvitationToken() {
+  if (publicDemo || demoAccounts || !location.hash.startsWith('#invite=')) return '';
+  const token = location.hash.slice('#invite='.length);
+  history.replaceState(history.state, '', location.pathname + location.search);
+  return token;
+}
+
 function setSession(session) {
   currentUser = session.user;
   csrfToken = session.csrfToken || '';
@@ -535,10 +568,83 @@ async function renderReports(id) {
   }
 }
 
+function showInvitationLink(token) {
+  openDialog('Посилання готове', '<div class="fields"><p>Передай посилання лише запрошеній людині. Воно дійсне 48 годин та лише один раз.</p>' +
+    '<label class="field">Посилання-запрошення<input id="invite-link" readonly></label>' +
+    '<button type="button" class="button primary" id="copy-invite">Скопіювати посилання</button></div>');
+  const input = dialog.querySelector('#invite-link');
+  input.value = location.origin + '/#invite=' + token;
+  dialog.querySelector('#copy-invite').addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(input.value);
+      notify('Посилання скопійовано');
+    } catch {
+      input.focus();
+      input.select();
+      notify('Скопіюй виділене посилання вручну.');
+    }
+  });
+}
+
+function inviteEmployee() {
+  modalForm('Запросити працівника',
+    '<p>Обери роль. Працівник сам створить пароль після відкриття посилання.</p>' +
+    '<label class="field">Електронна пошта<input name="email" type="email" maxlength="254" required></label>' +
+    '<label class="field">Роль<select name="role"><option value="reader">Читач</option><option value="editor">Редактор</option></select></label>' +
+    '<small class="muted">Нове посилання для тієї самої пошти скасує попереднє.</small>',
+    'Створити посилання', async data => {
+      const {token} = await request('/invitations', 'POST', data);
+      if (page !== 'users' || !currentUser) return;
+      showInvitationLink(token);
+      await showPendingInvitations(renderId);
+    });
+}
+
+async function showPendingInvitations(id) {
+  const panel = app.querySelector('#pending-invitations');
+  if (!panel) return;
+  try {
+    const pending = await request('/invitations');
+    if (id !== renderId) return;
+    const expiresAt = timestamp => new Intl.DateTimeFormat('uk-UA', {
+      dateStyle: 'medium', timeStyle: 'short',
+    }).format(new Date(timestamp * 1000));
+    panel.innerHTML = pending.length ? pending.map(invite =>
+      '<section class="panel list-item"><div class="stack"><strong>' + escapeText(invite.email) +
+      '</strong><small>' + roles[invite.role] + ' · до ' + expiresAt(invite.expires) + '</small></div>' +
+      '<button type="button" class="button" data-revoke="' + invite.id + '">Відкликати</button></section>').join('') :
+      '<p class="empty">Активних запрошень немає.</p>';
+    panel.querySelectorAll('[data-revoke]').forEach(button => button.addEventListener('click', () => {
+      const invite = pending.find(record => record.id === Number(button.dataset.revoke));
+      modalForm('Відкликати запрошення?',
+        '<p>Посилання для <strong>' + escapeText(invite.email) + '</strong> більше не діятиме.</p>',
+        'Відкликати', async () => {
+          await request('/invitations/' + invite.id, 'PATCH', {});
+          closeDialog();
+          notify('Запрошення відкликано');
+          await showPendingInvitations(id);
+        });
+    }));
+  } catch (error) {
+    if (id === renderId) {
+      panel.textContent = error.message;
+    }
+  }
+}
+
 async function renderUsers(id) {
   page = 'users';
-  renderShell('Користувачі', '<header class="section-head"><h1 class="section-title">Права користувачів</h1><p class="muted">Ролі демонстраційних облікових записів</p></header><div class="list" id="rows"></div>');
+  const canInvite = !publicDemo && !demoAccounts;
+  renderShell('Користувачі', '<header class="section-head"><h1 class="section-title">Права користувачів</h1><p class="muted">' +
+    (canInvite ? 'Учасники й ролі в цьому робочому просторі' : 'Ролі демонстраційних облікових записів') + '</p>' +
+    (canInvite ? '<button class="button primary" id="invite-employee" type="button">' + icon('plus') + 'Запросити працівника</button>' : '') +
+    '</header><div class="list" id="rows"></div>' +
+    (canInvite ? '<section class="invitation-section"><h2>Активні запрошення</h2><div class="list" id="pending-invitations"></div></section>' : ''));
   const rows = app.querySelector('#rows');
+  if (canInvite) {
+    app.querySelector('#invite-employee').addEventListener('click', inviteEmployee);
+    void showPendingInvitations(id);
+  }
   try {
     const users = await request('/users');
     if (id !== renderId) return;
@@ -571,6 +677,8 @@ app.addEventListener('click', event => {
   }
 });
 window.addEventListener('popstate', () => {
+  const token = takeInvitationToken();
+  if (token) return renderInvitation(token);
   closeDialog();
   renderLocation();
 });
@@ -581,6 +689,11 @@ async function start() {
       const config = await request('/config');
       demoAccounts = Boolean(config.demoAccounts);
       workspaceName = config.workspaceName || '';
+      const token = takeInvitationToken();
+      if (token) {
+        renderInvitation(token);
+        return;
+      }
     }
     setSession(await request('/session'));
     await renderLocation();
