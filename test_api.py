@@ -156,6 +156,10 @@ class KnowledgeBaseApiTests(unittest.TestCase):
         self.assertNotIn('; Secure', session_cookie('token', 60))
 
     def test_brand_asset_is_available_before_login(self):
+        with self.response('GET', '/brand.svg') as response:
+            self.assertEqual(response.status, 200)
+            self.assertEqual(response.getheader('Content-Type').split(';')[0], 'image/svg+xml')
+            self.assertIn(b'<svg', response.read())
         with self.response('GET', '/brand.png') as response:
             self.assertEqual(response.status, 200)
             self.assertEqual(response.getheader('Content-Type'), 'image/png')

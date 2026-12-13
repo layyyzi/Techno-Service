@@ -68,7 +68,7 @@ function icon(name) {
   return '<svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">' + icons[name] + '</svg>';
 }
 
-const brand = '<div class="brand"><img class="brand-mark" src="' + (publicDemo ? './brand.png' : '/brand.png') + '" width="44" height="44" alt="">' +
+const brand = '<div class="brand"><img class="brand-mark" src="' + (publicDemo ? './brand.svg' : '/brand.svg') + '" width="44" height="44" alt="">' +
   '<div class="brand-text"><span class="brand-name">ТехноСервіс</span><span class="brand-product">База знань</span></div></div>';
 const canEdit = () => ['admin', 'editor'].includes(currentUser?.role);
 

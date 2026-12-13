@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <title>ТехноСервіс</title>
+  <path fill="#BAF5EC" d="M10 6Q24 11 30.5 16V23L10 17ZM54 6Q40 11 33.5 16V23L54 17Z"/>
+  <path fill="#35C9B4" d="M22 22H30.5V58L22 52.5Z"/>
+  <path fill="#0E99A2" d="M42 22H33.5V58L42 52.5Z"/>
+  <path fill="#55E3C8" d="M5.5 11Q24 14.5 30.5 17.5V29Q23 26 1 21Z"/>
+  <path fill="#18B5B7" d="M58.5 11Q40 14.5 33.5 17.5V29Q41 26 63 21Z"/>
+</svg>

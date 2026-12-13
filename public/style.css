@@ -34,10 +34,10 @@ button:disabled { opacity: .6; cursor: wait; }
 :focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
 .icon { width: 20px; height: 20px; flex: 0 0 20px; vertical-align: middle; }
 .loading { padding: 42px; color: var(--muted); }
-.brand { display: flex; align-items: center; gap: 7px; }
+.brand { display: flex; align-items: center; gap: 11px; }
 .brand-mark { display: block; flex: none; width: 44px; height: 44px; }
 .brand-text { display: grid; gap: 3px; min-width: 0; overflow-wrap: anywhere; }
-.brand-name { font-size: 18px; font-weight: 750; line-height: 1.05; letter-spacing: -.035em; }
+.brand-name { font-size: 19px; font-weight: 700; line-height: 1.05; letter-spacing: -.035em; }
 .brand-product { font-size: .75rem; font-weight: 600; line-height: 1.1; color: var(--muted); }
 .button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 41px; padding: 9px 14px; border: 1px solid var(--line); border-radius: 9px; background: var(--paper); color: var(--ink); font-weight: 650; font-size: .9rem; text-decoration: none; white-space: normal; }
 .button:hover { background: var(--wash); border-color: #427e74; }

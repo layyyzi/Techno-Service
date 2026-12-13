@@ -11,7 +11,7 @@ def build(destination):
     root = Path(__file__).resolve().parent
     destination = Path(destination)
     destination.mkdir(parents=True, exist_ok=True)
-    for name in ('app.js', 'style.css', 'brand.png', 'ridge.svg', 'demo-runtime.js'):
+    for name in ('app.js', 'style.css', 'brand.png', 'brand.svg', 'ridge.svg', 'demo-runtime.js'):
         copy2(root / 'public' / name, destination / name)
     index = (root / 'public' / 'index.html').read_text(encoding='utf-8')
     index = index.replace('href="/', 'href="./').replace('src="/', 'src="./')
