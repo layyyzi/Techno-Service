@@ -1,4 +1,5 @@
 """Build a self-contained public demo using only the checked-in training records."""
+from hashlib import sha256
 import json
 from pathlib import Path
 from shutil import copy2
@@ -20,7 +21,6 @@ def build(destination):
                           '  <script src="./demo-runtime.js" defer></script>\n'
                           '  <script src="./app.js" defer></script>')
     index = index.replace('</head>', '  <meta name="description" content="ТехноСервіс — публічна демонстрація корпоративної бази знань, підбору інструкцій і підготовки звернень.">\n</head>')
-    (destination / 'index.html').write_text(index, encoding='utf-8')
     users = [dict(id=i, role=role, name=name, email=f'{role}@demo.test')
              for i, (role, name) in enumerate(zip(ROLES, ('Адміністратор', 'Редактор', 'Читач')), 1)]
     articles = []
@@ -33,7 +33,11 @@ def build(destination):
     seed = dict(categories=CATEGORIES, devices=DEVICES, data=data, deviceTerms=DEVICE_TERMS,
                 synonyms=SYNONYMS, stopWords=sorted(STOP_WORDS))
     (destination / 'demo-data.js').write_text('globalThis.TechnoDemoSeed = ' +
-                                            json.dumps(seed, ensure_ascii=False) + ';\n', encoding='utf-8')
+                                            json.dumps(seed, ensure_ascii=False) + ';\n', encoding='utf-8', newline='\n')
+    for name in ('app.js', 'style.css', 'demo-runtime.js', 'demo-data.js', 'brand.svg', 'brand.png'):
+        revision = sha256((destination / name).read_bytes()).hexdigest()[:12]
+        index = index.replace(f'"./{name}"', f'"./{name}?v={revision}"')
+    (destination / 'index.html').write_text(index, encoding='utf-8')
     return destination
 
 
