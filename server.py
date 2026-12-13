@@ -25,6 +25,7 @@ SESSION_SECONDS = 8 * 3600
 INVITATION_SECONDS = 48 * 3600
 COOKIE = 'knowledge_session'
 STATIC = {'/': ('index.html', 'text/html'), '/app.js': ('app.js', 'text/javascript'),
+          '/ridge.svg': ('ridge.svg', 'image/svg+xml'),
           '/style.css': ('style.css', 'text/css'), '/brand.png': ('brand.png', 'image/png')}
 ARTICLE_FIELDS = '''a.id, a.title, a.category, a.keywords, a.body, a.device, a.model, a.symptoms, a.version, a.archived,
                     a.updated_at, u.name AS author FROM articles a JOIN users u ON u.id = a.author_id'''

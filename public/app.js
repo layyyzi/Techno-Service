@@ -1,4 +1,13 @@
 const icons = {
+  grid: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
+  list: '<path d="M8 5h13M8 12h13M8 19h13M3 5h1M3 12h1M3 19h1"/>',
+  pulse: '<path d="M2 12h5l3-9 4 18 3-9h5"/>',
+  link: '<path d="m9 15 6-6m-4-2 2-2a4.25 4.25 0 1 1 6 6l-2 2m-4 4-2 2a4.25 4.25 0 1 1-6-6l2-2"/>',
+  print: '<path d="M6 8V3h12v5M6 17H3V8h18v9h-3M6 14h12v7H6zM17 11h1"/>',
+  sort: '<path d="M7 4v16l-4-4m4 4 4-4M12 5h9m-9 5h6"/>',
+  eye: '<path d="M2 12Q12-4 22 12 12 28 2 12Z"/><circle cx="12" cy="12" r="3"/>',
+  arrow: '<path d="M4 12h16m-6-6 6 6-6 6"/>',
+  menu: '<path d="M3 6h18M3 12h18M3 18h18"/>',
   route: '<circle cx="6" cy="6" r="2"/><circle cx="18" cy="18" r="2"/><path d="M8 6h8a3 3 0 0 1 0 6H8a3 3 0 0 0 0 6h8"/>',
   routeUp: '<path d="m6 15 6-6 6 6"/>',
   routeDown: '<path d="m6 9 6 6 6-6"/>',
@@ -39,6 +48,8 @@ let devices = {};
 let diagnosticDraft = {device: 'printer', model: '', symptom: ''};
 let diagnosticMatches = null;
 let page = 'articles';
+let layout = 'grid';
+let sortOrder = '';
 let search = '';
 let category = '';
 let renderId = 0;
@@ -107,22 +118,31 @@ function errorBox(element, error) {
 
 function renderLogin() {
   renderId++;
+  notice.textContent = '';
+  diagnosticDraft = {device: 'printer', model: '', symptom: ''};
+  diagnosticMatches = null;
   app.innerHTML =
     '<main class="login"><section class="login-side">' + brand +
-    '<div><h1>Знання команди в одному місці</h1><p>Інструкції, робочі процеси й відповіді на щоденні запитання.</p></div>' +
+    '<div><h1>Знання команди<br>в одному місці</h1><p>Знаходь інструкції, проходь навчальні маршрути й повертайся до незавершених кроків.</p></div>' +
     '<small>' + (publicDemo ? 'Публічне демо · зміни зберігаються у твоєму браузері' : (demoAccounts ? 'Локальна демонстрація кваліфікаційної роботи' : 'Корпоративна база знань')) + '</small></section>' +
     '<section class="login-main"><div class="login-card">' +
     (workspaceName ? '<div class="workspace-label"><span>Робочий простір</span><strong>' + escapeText(workspaceName) + '</strong></div>' : '') +
     '<h2>Вхід до бази знань</h2>' +
     '<p class="muted">Увійди під обліковим записом працівника.</p>' +
     '<form class="fields" id="login-form"><label class="field">Електронна пошта<input name="email" type="email" autocomplete="username" placeholder="' + (demoAccounts ? 'editor@demo.test' : 'name@company.example') + '" maxlength="254" required></label>' +
-    '<label class="field">Пароль<input name="password" type="password" autocomplete="current-password" maxlength="128" required></label>' +
-    '<p class="error" role="alert" hidden></p><button class="button primary" type="submit">Увійти</button></form>' +
-    (demoAccounts ? '<div class="login-demo"><p>Заповнити форму демонстраційними даними</p><div class="row">' +
+    '<label class="field">Пароль<span class="password-box"><input name="password" type="password" autocomplete="current-password" maxlength="128" required><button type="button" id="reveal" aria-label="Показати пароль" aria-pressed="false">' + icon('eye') + '</button></span></label>' +
+    '<p class="error" role="alert" hidden></p><button class="button primary" type="submit">Увійти ' + icon('arrow') + '</button></form>' +
+    (demoAccounts ? '<div class="login-demo"><p>Заповнити форму для демовходу</p><div class="row">' +
     Object.entries(roles).map(([role, name]) => '<button class="button" data-demo="' + role + '">' + name + '</button>').join('') +
     '</div></div>' : '') + '</div></section></main>';
   const form = app.querySelector('form');
+  app.querySelector('#reveal').addEventListener('click', event => {
+    const input = form.elements.password;
+    input.type = input.type === 'password' ? 'text' : 'password';
+    event.currentTarget.setAttribute('aria-pressed', String(input.type === 'text'));
+  });
   app.querySelectorAll('[data-demo]').forEach(button => button.addEventListener('click', () => {
+    app.querySelectorAll('[data-demo]').forEach(item => item.setAttribute('aria-pressed', String(item === button)));
     form.elements.email.value = button.dataset.demo + '@demo.test';
     form.elements.password.value = 'Demo2026!';
     form.querySelector('[type=submit]').focus();
@@ -130,8 +150,7 @@ function renderLogin() {
   bindForm(form, async data => {
     const session = await request('/login', 'POST', data);
     setSession(session);
-    search = '';
-    category = '';
+    search = category = sortOrder = '';
     await renderLocation();
   });
 }
@@ -201,26 +220,32 @@ function navButton(target, label, symbol) {
 function renderShell(label, contents, options = {}) {
   app.innerHTML = '<div class="shell"><aside class="sidebar">' + brand +
     (workspaceName ? '<div class="workspace-label"><span>Робочий простір</span><strong>' + escapeText(workspaceName) + '</strong></div>' : '') +
-    '<nav aria-label="Розділи бази знань">' + navButton('articles', 'Інструкції', 'book') + navButton('saved', 'Збережені', 'bookmark') + navButton('routes', 'Маршрути', 'route') +
-    navButton('diagnostics', 'Підібрати рішення', 'search') +
-    (canEdit() ? navButton('archive', 'Архів', 'archive') + navButton('reports', 'Неточності', 'flag') : '') +
+    '<button id="menu" class="button subtle icon-button" aria-label="Меню" aria-controls="sections" aria-expanded="false">' + icon('menu') + '</button>' +
+    '<nav id="sections" aria-label="Розділи бази знань"><span class="nav-label">Робочий простір</span>' + navButton('articles', 'Інструкції', 'book') + navButton('saved', 'Збережені', 'bookmark') + navButton('recent', 'Нещодавні', 'history') + navButton('routes', 'Навчальні маршрути', 'route') +
+    navButton('diagnostics', 'Підібрати рішення', 'pulse') +
+    (canEdit() ? '<span class="nav-label">Керування</span>' + navButton('archive', 'Архів', 'archive') + navButton('reports', 'Неточності', 'flag') : '') +
     (currentUser.role === 'admin' ? navButton('users', 'Користувачі', 'users') : '') +
-    '</nav>' + (publicDemo ? '<small class="muted">Публічне демо<br>Зміни зберігаються у твоєму браузері.</small>' : '') +
+    '</nav>' + (publicDemo ? '<small class="demo-note"><strong>Деморежим</strong>Зміни зберігаються в цьому браузері.</small>' : '') +
     '<div class="sidebar-account"><span class="avatar" aria-hidden="true">' + escapeText(currentUser.name[0]) + '</span>' +
     '<span class="account-text"><strong>' + escapeText(currentUser.name) + '</strong><small>' + roles[currentUser.role] + '</small></span>' +
     '<button class="button subtle icon-button" id="logout" type="button" aria-label="Вийти" title="Вийти">' + icon('logout') + '</button></div></aside>' +
     '<div class="workspace"><header class="topbar"><div class="breadcrumbs"><span>База знань</span><span aria-hidden="true">/</span><span>' + label + '</span></div>' +
     (options.create ? '<button class="button primary" id="create" type="button">' + icon('plus') + 'Створити інструкцію</button>' : '') +
     '</header><main class="content" id="content">' + contents + '</main></div></div>';
+  const menu = app.querySelector('#menu');
+  menu.addEventListener('click', () => {
+    const open = menu.getAttribute('aria-expanded') !== 'true';
+    menu.setAttribute('aria-expanded', String(open));
+    menu.innerHTML = icon(open ? 'close' : 'menu');
+  });
   app.querySelectorAll('[data-page]').forEach(button => button.addEventListener('click', () => {
+    if (menu.getAttribute('aria-expanded') === 'true') menu.click();
     if (currentPath() !== '/' || page !== button.dataset.page) openPage(button.dataset.page);
   }));
   app.querySelector('#logout').addEventListener('click', async () => {
     try {
       await request('/logout', 'POST');
       currentUser = null;
-      diagnosticDraft = {device: 'printer', model: '', symptom: ''};
-      diagnosticMatches = null;
       history.replaceState({}, '', publicDemo ? '#/' : '/');
       renderLogin();
     } catch (error) {
@@ -239,6 +264,7 @@ function go(path, state = {}) {
 
 function openPage(target, preserveFilters = false) {
   if (!preserveFilters) {
+    sortOrder = '';
     search = '';
     category = '';
   }
@@ -247,6 +273,7 @@ function openPage(target, preserveFilters = false) {
 
 async function renderLocation() {
   const id = ++renderId;
+  window.scrollTo(0, 0);
   clearTimeout(searchTimer);
   if (!currentUser) return;
   const match = /^\/instructions\/(\d+)$/.exec(currentPath());
@@ -259,39 +286,128 @@ async function renderLocation() {
   else if (target === 'routes') await renderLearningRoutes(id);
   else if (target === 'reports' && canEdit()) await renderReports(id);
   else if (target === 'users' && currentUser.role === 'admin') await renderUsers(id);
-  else renderLibrary(target === 'archive' && canEdit(), target === 'saved');
+  else renderLibrary(target === 'archive' && canEdit(), target === 'saved', target === 'recent');
 }
 
-function renderLibrary(archived, savedOnly) {
-  page = savedOnly ? 'saved' : archived ? 'archive' : 'articles';
-  const isHome = !archived && !savedOnly;
-  const label = savedOnly ? 'Збережені' : archived ? 'Архів' : 'Інструкції';
-  const intro = savedOnly ? '<h1 class="section-title">Збережені інструкції</h1><p class="muted">Твоя особиста добірка для щоденної роботи.</p>' :
-    archived ? '<h1 class="section-title">Архів інструкцій</h1>' : '<h1>Корпоративна база знань</h1><p>Знайди потрібну технічну інструкцію або робочий порядок дій.</p>';
-  const filters = ['', ...categories].map(value =>
-    '<button type="button" class="filter" data-category="' + escapeText(value) + '" aria-pressed="' + (category === value) + '">' + escapeText(value || 'Усі категорії') + '</button>'
-  ).join('');
+// Keep document content on the server. Only the last opened IDs and revisions live in this tab.
+function recentItems() {
+  try {
+    const items = JSON.parse(sessionStorage.getItem('techno.recent.' + currentUser.id));
+    return Array.isArray(items) ? items.filter(item => Number.isInteger(item?.id) && Number.isInteger(item.version)).slice(0, 20) : [];
+  } catch {
+    return [];
+  }
+}
+
+function setRecent(items) {
+  try {
+    sessionStorage.setItem('techno.recent.' + currentUser.id, JSON.stringify(items));
+  } catch {
+    notify('Браузер не дозволяє зберегти історію переглядів.');
+  }
+}
+
+function rememberArticle({id, version}) {
+  setRecent([{id, version}, ...recentItems().filter(item => item.id !== id)].slice(0, 20));
+}
+
+function orderArticles(articles, recent, order) {
+  if (recent) {
+    const accessible = new Map(articles.map(article => [article.id, article]));
+    articles = recent.flatMap(({id, version}) => {
+      const article = accessible.get(id);
+      return article ? [{...article, changed: article.version > version}] : [];
+    });
+  }
+  if (order === 'title') articles.sort((a, b) => a.title.localeCompare(b.title, 'uk', {numeric:true}));
+  if (order === 'updated') articles.sort((a, b) => b.updated_at.localeCompare(a.updated_at) || b.id - a.id);
+  return articles;
+}
+
+function libraryControls(saved, recent) {
+  return '<div class="display-options"><label class="sort">' + icon('sort') +
+    '<select id="order" aria-label="Сортування">' +
+    (saved || recent ? '<option value="default">' + (recent ? 'За переглядом' : 'За збереженням') + '</option>' : '') +
+    '<option value="updated">За оновленням</option><option value="title">За назвою</option></select></label>' +
+    '<div class="switch-view" role="group" aria-label="Вигляд інструкцій">' +
+    ['grid','list'].map((view, i) => '<button type="button" data-view="' + view + '" aria-pressed="' + (layout === view) +
+      '" title="' + (i ? 'Список' : 'Картки') + '" aria-label="' + (i ? 'Список' : 'Картки') + '">' + icon(view) + '</button>').join('') +
+    '</div></div>';
+}
+
+document.addEventListener('keydown', event => {
+  if (dialog.open || !currentUser || event.altKey || event.isComposing) return;
+  const typing = event.target.matches('input, textarea, select, [contenteditable]');
+  const shortcut = (event.ctrlKey || event.metaKey) && event.code === 'KeyK';
+  if (shortcut || (!typing && !event.ctrlKey && !event.metaKey && event.key === '/')) {
+    event.preventDefault();
+    if (!app.querySelector('#search')) openPage('articles');
+    const input = app.querySelector('#search');
+    input?.focus();
+    input?.select();
+  }
+});
+
+function renderLibrary(archived, savedOnly, recent) {
+  page = recent ? 'recent' : savedOnly ? 'saved' : archived ? 'archive' : 'articles';
+  const isHome = page === 'articles';
+  const label = recent ? 'Нещодавні' : savedOnly ? 'Збережені' : archived ? 'Архів' : 'Інструкції';
+  const intro = recent ? '<h1>Нещодавні інструкції</h1><p>Останні 20 інструкцій, відкритих у цій вкладці.</p>' :
+    savedOnly ? '<h1>Збережені інструкції</h1><p>Твоя добірка для щоденної роботи.</p>' :
+    archived ? '<h1>Архів інструкцій</h1>' : '<h1>База знань</h1><p>Шукай за назвою, ключовими словами або текстом інструкції.</p>';
+  const filter = value => '<button type="button" class="filter" data-category="' + escapeText(value) +
+    '" aria-pressed="' + (category === value) + '">' + escapeText(value || 'Усі') + '</button>';
+  const filters = categories.length <= 4 ? ['', ...categories].map(filter).join('') :
+    '<select id="category" aria-label="Категорія">' + ['', ...categories].map(value =>
+      '<option value="' + escapeText(value) + '"' + (category === value ? ' selected' : '') + '>' +
+      escapeText(value || 'Усі категорії') + '</option>').join('') + '</select>';
   renderShell(label,
-    '<section class="' + (isHome ? 'hero' : 'section-head') + '">' + intro +
-    (!isHome ? '' : '<div class="hero-art" aria-hidden="true"><span></span><span></span><span>' + icon('file') + '</span></div>') +
-    '<label class="searchbox">' + icon('search') + '<span class="visually-hidden">Пошук інструкцій</span><input type="search" id="search" value="' + escapeText(search) + '" placeholder="Пошук за назвою або ключовими словами" maxlength="150"></label></section>' +
-    (isHome ? '<section id="quick-bookmarks" class="quick-bookmarks" hidden></section><section id="resume-checklists" class="resume-section" hidden></section>' : '') +
-    '<div class="toolbar"><div><h2>' + (savedOnly ? 'Твої закладки' : archived ? 'Архівовані матеріали' : 'Інструкції') + '</h2><p class="count" id="count" aria-live="polite"></p></div><div class="filter-row" aria-label="Категорії">' + filters + '</div></div>' +
-    '<div id="results" aria-busy="true"><p class="empty">Завантаження інструкцій…</p></div>',
-    { create: isHome && canEdit() });
+    '<section class="hero' + (isHome ? '' : ' small-hero') + '">' + intro +
+    '<label class="searchbox">' + icon('search') + '<span class="visually-hidden">Пошук інструкцій</span><input type="search" id="search" value="' +
+    escapeText(search) + '" aria-keyshortcuts="Control+k Meta+k /" placeholder="Шукати інструкцію…" maxlength="150"><kbd>' +
+    (/Mac/.test(navigator.platform) ? '⌘ K' : 'Ctrl K') + '</kbd></label></section>' +
+    (isHome ? '<div id="shortcuts"><section id="quick-bookmarks" class="quick-bookmarks" hidden></section><section id="resume-checklists" class="resume-section" hidden></section></div>' : '') +
+    '<div class="toolbar"><h2>Інструкції <span class="count" id="count" aria-live="polite"></span></h2>' +
+    (recent && recentItems().length ? '<button class="button compact" id="clear-recent">Очистити історію</button>' : '') +
+    '</div><div class="library-tools"><div class="filter-row" aria-label="Категорії">' + filters + '</div>' +
+    libraryControls(savedOnly, recent) + '</div><div id="results" data-layout="' + layout +
+    '" aria-busy="true"><p class="empty">Завантаження інструкцій…</p></div>', { create: isHome && canEdit() });
+
+  const refresh = () => {
+    clearTimeout(searchTimer);
+    updateList(archived, savedOnly, recent);
+  };
+  const order = app.querySelector('#order');
+  if ([...order.options].some(option => option.value === sortOrder)) order.value = sortOrder;
+  order.addEventListener('change', () => {
+    sortOrder = order.value;
+    refresh();
+  });
+  app.querySelectorAll('[data-view]').forEach(button => button.addEventListener('click', () => {
+    layout = button.dataset.view;
+    app.querySelector('#results').dataset.layout = layout;
+    app.querySelectorAll('[data-view]').forEach(item => item.setAttribute('aria-pressed', String(item === button)));
+  }));
+  app.querySelector('#clear-recent')?.addEventListener('click', () => {
+    setRecent([]);
+    openPage('recent');
+  });
   app.querySelector('#search').addEventListener('input', event => {
     search = event.target.value;
     listId++;
     clearTimeout(searchTimer);
-    searchTimer = setTimeout(() => updateList(archived, savedOnly), 150);
+    searchTimer = setTimeout(refresh, 150);
+  });
+  app.querySelector('#category')?.addEventListener('change', event => {
+    category = event.target.value;
+    refresh();
   });
   app.querySelectorAll('[data-category]').forEach(button => button.addEventListener('click', () => {
     category = button.dataset.category;
     app.querySelectorAll('[data-category]').forEach(filter => filter.setAttribute('aria-pressed', String(filter === button)));
-    clearTimeout(searchTimer);
-    updateList(archived, savedOnly);
+    refresh();
   }));
-  updateList(archived, savedOnly);
+  refresh();
   if (isHome) {
     void renderQuickBookmarks();
     void renderResumeChecklists();
@@ -334,7 +450,9 @@ async function renderResumeChecklists() {
   }
 }
 
-async function updateList(archived, savedOnly) {
+async function updateList(archived, savedOnly, recent) {
+  const shortcuts = app.querySelector('#shortcuts');
+  if (shortcuts) shortcuts.hidden = Boolean(search.trim() || category);
   const results = app.querySelector('#results');
   const count = app.querySelector('#count');
   const query = new URLSearchParams({ q: search, category, archived: archived ? '1' : '0' });
@@ -342,11 +460,13 @@ async function updateList(archived, savedOnly) {
   const id = ++listId;
   results.setAttribute('aria-busy', 'true');
   try {
-    const articles = await request('/articles?' + query);
+    const records = await request('/articles?' + query);
     if (!results.isConnected || id !== listId) return;
-    count.textContent = 'Знайдено: ' + articles.length;
+    const articles = orderArticles(records, recent ? recentItems() : null, app.querySelector('#order').value);
+    count.textContent = String(articles.length);
     results.innerHTML = articles.length ? '<div class="cards">' + articles.map(renderCard).join('') + '</div>' :
-      '<p class="empty">' + (search.trim() || category ? 'За вашим запитом нічого не знайдено' :
+      '<p class="empty">' + (search.trim() || category ? 'Нічого не знайдено. Зміни запит або категорію.' :
+        recent ? 'Тут з’являться інструкції, які ти відкриєш у цій вкладці.' :
         savedOnly ? 'Ще немає закладок. Натисни значок закладки біля потрібної інструкції.' :
         archived ? 'В архіві поки немає інструкцій.' : 'Інструкцій поки немає.') + '</p>';
     bindBookmarks(results, () => savedOnly ? updateList(false, true) : renderQuickBookmarks());
@@ -390,8 +510,10 @@ function renderCard(article) {
   return '<div class="article-card-group' + (!article.archived ? ' with-bookmark' : '') + '">' +
     '<a class="article-card" data-article href="' + articleHref(article.id) + '">' +
     '<div class="card-top"><span class="tile-icon ' + tone + '">' + icon(symbol) + '</span><span class="chip">' + escapeText(article.category) + '</span></div>' +
-    '<h3>' + escapeText(article.title) + '</h3><p>' + escapeText(article.excerpt) + '</p>' +
-    '<div class="card-bottom">Оновлено ' + formatDate(article.updated_at) + '</div></a>' +
+    '<div class="card-text"><h3>' + escapeText(article.title) + '</h3><p>' +
+    escapeText(article.excerpt.split(/\s+(?:1\. |\- \[ \] )/)[0]) + '</p></div>' +
+    '<div class="card-bottom">' + icon('history') + formatDate(article.updated_at) +
+    (article.changed ? '<strong>Нова версія</strong>' : '') + '</div></a>' +
     (!article.archived ? bookmarkButton(article, true) : '') + '</div>';
 }
 
@@ -403,7 +525,7 @@ function deviceOptions(selected, includeGeneral = false) {
 
 async function renderLearningRoutes(id) {
   page = 'routes';
-  renderShell('Маршрути', '<header class="section-head route-intro"><span class="chip">Навчання в команді</span>' +
+  renderShell('Маршрути', '<header class="section-head route-intro">' +
     '<h1 class="section-title">Навчальні маршрути</h1><p class="muted">Проходь інструкції у потрібному порядку та продовжуй зі свого наступного кроку.</p>' +
     (canEdit() ? '<button type="button" id="create-route" class="button primary">' + icon('plus') + 'Створити маршрут</button>' : '') +
     '</header><div class="route-stack" id="learning-routes"><p class="empty">Завантаження маршрутів…</p></div>');
@@ -709,7 +831,10 @@ async function renderDetail(articleId, id) {
     const article = await request('/articles/' + articleId);
     if (id !== renderId) return;
     const content = app.querySelector('#content');
-    content.innerHTML = '<article class="detail"><button id="back" type="button" class="button">До списку інструкцій</button><header class="section-head">' +
+    if (!article.archived) rememberArticle(article);
+    content.innerHTML = '<article class="detail"><div class="row detail-tools"><button id="back" type="button" class="button">До списку інструкцій</button>' +
+      '<button class="button" id="copy-link" type="button">' + icon('link') + 'Копіювати посилання</button>' +
+      '<button class="button" id="print" type="button">' + icon('print') + 'Друк</button></div><header class="section-head">' +
       '<div class="row"><span class="chip">' + escapeText(article.category) + '</span><span class="chip">Версія ' + article.version + '</span>' +
       (article.archived ? '<span class="chip">В архіві</span>' : '') +
       (!article.archived ? bookmarkButton(article) : '') + '</div><h1>' + escapeText(article.title) + '</h1>' +
@@ -724,14 +849,27 @@ async function renderDetail(articleId, id) {
       (canEdit() && !article.archived ? '<button class="button" data-action="edit">' + icon('edit') + 'Редагувати</button>' : '') +
       (canEdit() ? '<button class="button" data-action="archive">' + icon('archive') + (article.archived ? 'Повернути з архіву' : 'Архівувати') + '</button>' : '') +
       '</div></article>';
+    content.querySelector('#print').addEventListener('click', () => window.print());
+    content.querySelector('#copy-link').addEventListener('click', async () => {
+      const url = new URL(articleHref(article.id), location.href).href;
+      try {
+        await navigator.clipboard.writeText(url);
+        notify('Посилання скопійовано');
+      } catch {
+        if (!content.isConnected) return;
+        openDialog('Скопіюй посилання', '<label class="field">Адреса інструкції<input readonly value="' + escapeText(url) + '"></label>');
+        dialog.querySelector('input').select();
+      }
+    });
     bindChecklist(content, article);
     bindBookmarks(content);
     const fromDiagnosis = history.state?.fromDiagnosis;
     const fromSaved = history.state?.fromSaved;
     const fromRoute = history.state?.fromRoute;
-    const backTarget = fromRoute ? 'routes' : fromDiagnosis ? 'diagnostics' : fromSaved ? 'saved' : (article.archived ? 'archive' : 'articles');
+    const backTarget = history.state?.fromRecent ? 'recent' : fromRoute ? 'routes' : fromDiagnosis ? 'diagnostics' : fromSaved ? 'saved' : (article.archived ? 'archive' : 'articles');
     const back = content.querySelector('#back');
-    if (fromRoute) back.textContent = 'До маршрутів';
+    if (history.state?.fromRecent) back.textContent = 'До нещодавніх';
+    else if (fromRoute) back.textContent = 'До маршрутів';
     else if (fromDiagnosis) back.textContent = 'Повернутися до підбору';
     else if (fromSaved) back.textContent = 'До збережених';
     back.addEventListener('click', () => openPage(backTarget, true));
@@ -975,7 +1113,7 @@ app.addEventListener('click', event => {
   const link = event.target.closest('a[data-article]');
   if (link && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
     event.preventDefault();
-    go(publicDemo ? link.hash.slice(1) : link.pathname, {fromDiagnosis: link.hasAttribute('data-diagnosis'), fromSaved: page === 'saved', fromRoute: page === 'routes'});
+    go(publicDemo ? link.hash.slice(1) : link.pathname, {fromDiagnosis: link.hasAttribute('data-diagnosis'), fromSaved: page === 'saved', fromRecent: page === 'recent', fromRoute: page === 'routes'});
   }
 });
 window.addEventListener('popstate', () => {

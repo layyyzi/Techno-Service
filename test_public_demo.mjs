@@ -122,3 +122,50 @@ test('Learning routes can be ordered by an editor and progress is personal', asy
   await login(request,'reader');
   assert.equal((await request('/learning-routes'))[0].steps[1].done,true);
 });
+
+function catalogue() {
+  const storage = new Map();
+  const element = {addEventListener() {}};
+  const context = vm.createContext({
+    document:{...element, querySelector:() => element}, window:element,
+    sessionStorage:{getItem:key => storage.get(key), setItem:(key,value) => storage.set(key,value)},
+  });
+  const script = readFileSync(new URL('./public/app.js', import.meta.url), 'utf8');
+  vm.runInContext(script.replace(/\nstart\(\);\s*$/, ''), context);
+  context.signIn = id => vm.runInContext('currentUser = {id:' + id + '}', context);
+  context.signIn(1);
+  return context;
+}
+
+test('Recent items are per account, capped at 20, deduplicated and contain no document text', () => {
+  const ui = catalogue();
+  for (let id = 1; id <= 22; id++) ui.rememberArticle({id, version:1, title:'Private'});
+  ui.rememberArticle({id:12, version:2, body:'Private'});
+  const items = ui.recentItems();
+  assert.equal(items.length, 20);
+  assert.equal(JSON.stringify(items[0]), '{"id":12,"version":2}');
+  assert.equal(items.filter(item => item.id === 12).length, 1);
+  assert.ok(items.every(item => item.id > 2));
+  ui.signIn(2);
+  assert.equal(ui.recentItems().length, 0);
+  ui.signIn(1);
+  assert.equal(ui.recentItems().length, 20);
+  ui.setRecent([]);
+  assert.equal(ui.recentItems().length, 0);
+});
+
+test('Recent results respect access, search, revision changes and Ukrainian sorting', () => {
+  const ui = catalogue();
+  const articles = [
+    {id:1, version:2, title:'Інструкція 10', updated_at:'2026-11-20'},
+    {id:2, version:1, title:'Інструкція 2', updated_at:'2026-11-21'},
+    {id:3, version:1, title:'А', updated_at:'2026-11-19'},
+  ];
+  const recent = [7,1,2].map(id => ({id, version:1}));
+  const results = ui.orderArticles(articles, recent, 'default');
+  assert.deepEqual(Array.from(results, a => [a.id, a.changed]), [[1,true],[2,false]]);
+  assert.equal(ui.orderArticles(articles, recent, 'title')[0].id, 2);
+  assert.equal(ui.orderArticles(articles, recent, 'updated')[0].id, 2);
+  assert.equal(ui.orderArticles(articles, [], 'default').length, 0);
+  assert.equal(ui.orderArticles(articles, null, 'title')[0].id, 3);
+});
