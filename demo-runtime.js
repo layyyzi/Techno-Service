@@ -22,9 +22,11 @@
     const category = merged.category || seed.categories[0];
     const device = merged.device || '';
     if (!seed.categories.includes(category) || (device && !seed.devices[device])) fail(400, 'Обери значення зі списку.');
+    const body = text(merged, 'body', 15000);
+    if (checklistSteps(body).length > 100) fail(400, 'У чеклісті може бути не більше 100 кроків.');
     return {
       title:text(merged, 'title', 140), category, keywords:text(merged, 'keywords', 240, true),
-      body:text(merged, 'body', 15000), device, model:text(merged, 'model', 160, true),
+      body, device, model:text(merged, 'model', 160, true),
       symptoms:text(merged, 'symptoms', 500, true),
     };
   }
@@ -34,6 +36,7 @@
       if (!saved) return clone(seed.data);
       const parsed = JSON.parse(saved);
       if (parsed.schema !== 1) fail(409, 'Версія даних у браузері не підтримується.');
+      parsed.learningRoutes ??= clone(seed.data.learningRoutes || []);
       return parsed;
     } catch (error) {
       if (error.status) throw error;
@@ -55,6 +58,33 @@
   function version(state, article, user) {
     state.versions[article.id] ??= [];
     state.versions[article.id].unshift({...clone(article), name:user.name, created_at:now()});
+  }
+  function checklistSteps(body) {
+    return body.split('\n').flatMap((line, index) => {
+      const match = /^[ \t]*-[ \t]+\[ \][ \t]+(.+)$/.exec(line.replace(/\r$/, ''));
+      const label = match?.[1].trim();
+      return label ? [{line:index, text:label}] : [];
+    });
+  }
+  function checklistKey(article, user) {
+    return user.id + ':' + article.id;
+  }
+  function checklist(state, article, user) {
+    const progress = state.checklistProgress?.[checklistKey(article, user)];
+    const done = progress?.version === article.version ? new Set(progress.done) : new Set();
+    return checklistSteps(article.body).map(step => ({...step, done:done.has(step.line)}));
+  }
+  function inProgress(state, user) {
+    return state.articles.filter(article => {
+      const progress = state.checklistProgress?.[checklistKey(article, user)];
+      return !article.archived && progress?.version === article.version && progress.done.length;
+    }).map(article => {
+      const steps = checklist(state, article, user);
+      return {id:article.id, title:article.title, category:article.category,
+        total:steps.length, completed:steps.filter(step => step.done).length,
+        updatedAt:state.checklistProgress[checklistKey(article, user)].updatedAt};
+    }).filter(item => item.completed > 0 && item.completed < item.total)
+      .sort((a, b) => b.updatedAt - a.updatedAt || b.id - a.id).slice(0, 8);
   }
   function recommendations(state, data) {
     if (!seed.devices[data.device]) fail(400, 'Обери тип обладнання.');
@@ -87,6 +117,72 @@
     }
     return matches.sort((a, b) => b.score - a.score || b.article.id - a.article.id).slice(0, 5).map(item => item.article);
   }
+  function routeProgressKey(userId, routeId, articleId) {
+    return [userId, routeId, articleId].join(':');
+  }
+  function learningRoutes(state, user) {
+    return (state.learningRoutes || []).slice().reverse().map(route => ({
+      ...route,
+      steps:route.steps.map(id => {
+        const article = state.articles.find(item => item.id === id);
+        const available = Boolean(article && !article.archived);
+        const done = state.learningRouteProgress?.[routeProgressKey(user.id, route.id, id)];
+        return {id, title:available ? article.title : '', version:available ? article.version : null,
+          available, done:available && done === article.version};
+      }),
+    }));
+  }
+  function handleLearningRoute(state, user, route, method, data) {
+    const root = route === '/learning-routes';
+    const routePath = /^\/learning-routes\/(\d{1,15})(\/progress)?$/.exec(route);
+    if (root && method === 'GET') return learningRoutes(state, user);
+    if ((!root || method !== 'POST') && (!routePath || method !== 'PATCH')) {
+      fail(404, 'Ресурс не знайдено.');
+    }
+    const all = state.learningRoutes ??= [];
+    const item = routePath && all.find(record => record.id === Number(routePath[1]));
+    if (routePath?.[2]) {
+      const {articleId, version, done} = data;
+      if (!Number.isSafeInteger(articleId) || articleId < 1 || articleId >= 10**15 ||
+          !Number.isInteger(version) || typeof done !== 'boolean') fail(400, 'Перевір крок і стан виконання.');
+      const article = state.articles.find(record => record.id === articleId);
+      if (!item?.steps.includes(articleId) || !article || article.archived || article.version !== version) {
+        fail(409, 'Крок змінився або недоступний. Відкрий маршрут знову.');
+      }
+      const progress = state.learningRouteProgress ??= {};
+      const key = routeProgressKey(user.id, item.id, articleId);
+      if (done) progress[key] = version;
+      else delete progress[key];
+      save(state);
+      return {done};
+    }
+    requireEditor(user);
+    const title = text(data, 'title', 120);
+    const summary = text(data, 'summary', 500, true);
+    const {steps} = data;
+    if (!Array.isArray(steps) || steps.length < 1 || steps.length > 20 || new Set(steps).size !== steps.length ||
+        steps.some(id => !Number.isSafeInteger(id) || id < 1 || id >= 10**15)) {
+      fail(400, 'Додай від 1 до 20 різних інструкцій.');
+    }
+    if (steps.some(id => !state.articles.some(record => record.id === id && !record.archived))) {
+      fail(400, 'Обирай тільки доступні інструкції з цього простору.');
+    }
+    if (!routePath) {
+      const id = (all.at(-1)?.id || 0) + 1;
+      all.push({id, title, summary, steps:[...steps], revision:1});
+      save(state);
+      return {id};
+    }
+    if (!item) fail(404, 'Маршрут не знайдено.');
+    if (item.revision !== data.revision) fail(409, 'Маршрут уже змінено. Відкрий актуальну версію.');
+    for (const key of Object.keys(state.learningRouteProgress || {})) {
+      const [, routeId, articleId] = key.split(':').map(Number);
+      if (routeId === item.id && !steps.includes(articleId)) delete state.learningRouteProgress[key];
+    }
+    Object.assign(item, {title, summary, steps:[...steps], revision:item.revision + 1});
+    save(state);
+    return {id:item.id};
+  }
   async function request(path, method = 'GET', data = {}) {
     const url = new URL(path, 'https://demo.invalid');
     const route = url.pathname;
@@ -102,15 +198,21 @@
     if (route === '/session' && method === 'GET') return {user:clone(user), categories:seed.categories, devices:seed.devices};
     if (route === '/logout' && method === 'POST') {sessionStorage.removeItem(sessionKey); return {ok:true};}
     if (route === '/diagnose' && method === 'POST') return {matches:recommendations(state, data)};
+    if (/^\/learning-routes(?:\/|$)/.test(route)) return handleLearningRoute(state, user, route, method, data);
+    if (route === '/checklists/in-progress' && method === 'GET') return clone(inProgress(state, user));
     if (route === '/articles' && method === 'GET') {
       const archived = url.searchParams.get('archived') === '1';
       if (archived) requireEditor(user);
       const category = url.searchParams.get('category') || '';
+      const bookmarks = state.bookmarks?.[user.id] || {};
+      const onlySaved = !archived && url.searchParams.get('saved') === '1';
       const terms = fold(url.searchParams.get('q') || '').split(/\s+/).filter(Boolean);
       return state.articles.filter(article => Boolean(article.archived) === archived && (!category || article.category === category))
         .filter(article => terms.every(term => fold([article.title, article.keywords, article.body].join(' ')).includes(term)))
-        .sort((a, b) => b.updated_at.localeCompare(a.updated_at) || b.id - a.id)
-        .map(({body, ...article}) => ({...article, excerpt:body.replace(/\s+/g, ' ').slice(0, 170)}));
+        .filter(article => !onlySaved || Object.hasOwn(bookmarks, article.id))
+        .sort((a, b) => onlySaved ? bookmarks[b.id] - bookmarks[a.id] || b.id - a.id :
+          b.updated_at.localeCompare(a.updated_at) || b.id - a.id)
+        .map(({body, ...article}) => ({...article, saved:Object.hasOwn(bookmarks, article.id), excerpt:body.replace(/\s+/g, ' ').slice(0, 170)}));
     }
     let result;
     if (route === '/articles' && method === 'POST') {
@@ -121,11 +223,36 @@
       version(state, article, user);
       result = article;
     }
-    const articleRoute = /^\/articles\/(\d+)(?:\/(versions|archive|reports))?$/.exec(route);
+    const articleRoute = /^\/articles\/(\d+)(?:\/(versions|archive|reports|checklist|bookmark))?$/.exec(route);
     if (articleRoute) {
       const article = articleById(state, articleRoute[1], user);
       const action = articleRoute[2];
-      if (!action && method === 'GET') return clone(article);
+      if (!action && method === 'GET') return clone({...article, checklist:checklist(state, article, user),
+        saved:Object.hasOwn(state.bookmarks?.[user.id] || {}, article.id)});
+      if (action === 'bookmark' && method === 'PATCH') {
+        if (article.archived) fail(409, 'Архівовану інструкцію не можна змінювати в закладках.');
+        if (typeof data.saved !== 'boolean') fail(400, 'Вкажи стан закладки.');
+        state.bookmarks ??= {};
+        const bookmarks = state.bookmarks[user.id] ??= {};
+        if (data.saved) bookmarks[article.id] ??= Date.now();
+        else delete bookmarks[article.id];
+        result = {saved:data.saved};
+      }
+      if (action === 'checklist' && method === 'PATCH') {
+        if (article.archived || data.version !== article.version) fail(409, 'Інструкцію змінено або архівовано. Відкрий її знову.');
+        const steps = checklist(state, article, user);
+        if (!Number.isInteger(data.line) || typeof data.done !== 'boolean' || !steps.some(step => step.line === data.line)) {
+          fail(400, 'Такого кроку в чеклісті немає.');
+        }
+        const done = new Set(steps.filter(step => step.done).map(step => step.line));
+        if (data.done) done.add(data.line);
+        else done.delete(data.line);
+        state.checklistProgress ??= {};
+        const key = checklistKey(article, user);
+        if (done.size) state.checklistProgress[key] = {version:article.version, done:[...done], updatedAt:Date.now()};
+        else delete state.checklistProgress[key];
+        result = {checklist:checklist(state, article, user)};
+      }
       if (action === 'versions' && method === 'GET') return clone(state.versions[article.id] || []);
       if (!action && method === 'PATCH') {
         requireEditor(user);

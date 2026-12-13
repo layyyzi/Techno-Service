@@ -1,4 +1,17 @@
 const icons = {
+  grid: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
+  list: '<path d="M8 5h13M8 12h13M8 19h13M3 5h1M3 12h1M3 19h1"/>',
+  pulse: '<path d="M2 12h5l3-9 4 18 3-9h5"/>',
+  link: '<path d="m9 15 6-6m-4-2 2-2a4.25 4.25 0 1 1 6 6l-2 2m-4 4-2 2a4.25 4.25 0 1 1-6-6l2-2"/>',
+  print: '<path d="M6 8V3h12v5M6 17H3V8h18v9h-3M6 14h12v7H6zM17 11h1"/>',
+  sort: '<path d="M7 4v16l-4-4m4 4 4-4M12 5h9m-9 5h6"/>',
+  eye: '<path d="M2 12Q12-4 22 12 12 28 2 12Z"/><circle cx="12" cy="12" r="3"/>',
+  arrow: '<path d="M4 12h16m-6-6 6 6-6 6"/>',
+  menu: '<path d="M3 6h18M3 12h18M3 18h18"/>',
+  route: '<circle cx="6" cy="6" r="2"/><circle cx="18" cy="18" r="2"/><path d="M8 6h8a3 3 0 0 1 0 6H8a3 3 0 0 0 0 6h8"/>',
+  routeUp: '<path d="m6 15 6-6 6 6"/>',
+  routeDown: '<path d="m6 9 6 6 6-6"/>',
+  bookmark: '<path d="M6 4h12v16l-6-4-6 4z"/>',
   book: '<path d="M12 6c-3-2-6-2-9-1v14c3-1 6-1 9 1 3-2 6-2 9-1V5c-3-1-6-1-9 1zM12 6v14"/>',
   file: '<path d="M6 3h8l4 4v14H6zM14 3v5h4M9 12h6m-6 4h6"/>',
   search: '<circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 5 5"/>',
@@ -22,20 +35,26 @@ const categoryStyles = {
 };
 const app = document.querySelector('#app');
 const publicDemo = Boolean(globalThis.TechnoDemo);
+let demoAccounts = publicDemo;
+let workspaceName = '';
 const currentPath = () => publicDemo ? (location.hash.slice(1) || '/') : location.pathname;
 const articleHref = id => (publicDemo ? '#' : '') + '/instructions/' + id;
 const dialog = document.querySelector('#dialog');
 const notice = document.querySelector('#notice');
 let currentUser = null;
+let csrfToken = '';
 let categories = [];
 let devices = {};
 let diagnosticDraft = {device: 'printer', model: '', symptom: ''};
 let diagnosticMatches = null;
 let page = 'articles';
+let layout = 'grid';
+let sortOrder = '';
 let search = '';
 let category = '';
 let renderId = 0;
 let listId = 0;
+let quickBookmarksId = 0;
 let searchTimer;
 let noticeTimer;
 
@@ -62,7 +81,7 @@ async function request(path, method = 'GET', data = {}) {
   if (publicDemo) return globalThis.TechnoDemo.request(path, method, data);
   const options = method === 'GET' ? {} : {
     method,
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', 'X-Techno-Request': '1', 'X-CSRF-Token': csrfToken },
     body: JSON.stringify(data),
   };
   let response;
@@ -99,20 +118,31 @@ function errorBox(element, error) {
 
 function renderLogin() {
   renderId++;
+  notice.textContent = '';
+  diagnosticDraft = {device: 'printer', model: '', symptom: ''};
+  diagnosticMatches = null;
   app.innerHTML =
     '<main class="login"><section class="login-side">' + brand +
-    '<div><h1>Корпоративна база знань</h1><p>Технічні інструкції для щоденної роботи з обладнанням, мережею та програмами.</p></div>' +
-    '<small>' + (publicDemo ? 'Публічне демо · зміни зберігаються у твоєму браузері' : 'Локальна демонстрація кваліфікаційної роботи') + '</small></section>' +
-    '<section class="login-main"><div class="login-card"><h2>Вхід до бази знань</h2>' +
+    '<div><h1>Знання команди<br>в одному місці</h1><p>Знаходь інструкції, проходь навчальні маршрути й повертайся до незавершених кроків.</p></div>' +
+    '<small>' + (publicDemo ? 'Публічне демо · зміни зберігаються у твоєму браузері' : (demoAccounts ? 'Локальна демонстрація кваліфікаційної роботи' : 'Корпоративна база знань')) + '</small></section>' +
+    '<section class="login-main"><div class="login-card">' +
+    (workspaceName ? '<div class="workspace-label"><span>Робочий простір</span><strong>' + escapeText(workspaceName) + '</strong></div>' : '') +
+    '<h2>Вхід до бази знань</h2>' +
     '<p class="muted">Увійди під обліковим записом працівника.</p>' +
-    '<form class="fields" id="login-form"><label class="field">Електронна пошта<input name="email" type="email" autocomplete="username" placeholder="editor@demo.test" maxlength="254" required></label>' +
-    '<label class="field">Пароль<input name="password" type="password" autocomplete="current-password" maxlength="128" required></label>' +
-    '<p class="error" role="alert" hidden></p><button class="button primary" type="submit">Увійти</button></form>' +
-    '<div class="login-demo"><p>Заповнити форму демонстраційними даними</p><div class="row">' +
+    '<form class="fields" id="login-form"><label class="field">Електронна пошта<input name="email" type="email" autocomplete="username" placeholder="' + (demoAccounts ? 'editor@demo.test' : 'name@company.example') + '" maxlength="254" required></label>' +
+    '<label class="field">Пароль<span class="password-box"><input name="password" type="password" autocomplete="current-password" maxlength="128" required><button type="button" id="reveal" aria-label="Показати пароль" aria-pressed="false">' + icon('eye') + '</button></span></label>' +
+    '<p class="error" role="alert" hidden></p><button class="button primary" type="submit">Увійти ' + icon('arrow') + '</button></form>' +
+    (demoAccounts ? '<div class="login-demo"><p>Заповнити форму для демовходу</p><div class="row">' +
     Object.entries(roles).map(([role, name]) => '<button class="button" data-demo="' + role + '">' + name + '</button>').join('') +
-    '</div></div></div></section></main>';
+    '</div></div>' : '') + '</div></section></main>';
   const form = app.querySelector('form');
+  app.querySelector('#reveal').addEventListener('click', event => {
+    const input = form.elements.password;
+    input.type = input.type === 'password' ? 'text' : 'password';
+    event.currentTarget.setAttribute('aria-pressed', String(input.type === 'text'));
+  });
   app.querySelectorAll('[data-demo]').forEach(button => button.addEventListener('click', () => {
+    app.querySelectorAll('[data-demo]').forEach(item => item.setAttribute('aria-pressed', String(item === button)));
     form.elements.email.value = button.dataset.demo + '@demo.test';
     form.elements.password.value = 'Demo2026!';
     form.querySelector('[type=submit]').focus();
@@ -120,14 +150,47 @@ function renderLogin() {
   bindForm(form, async data => {
     const session = await request('/login', 'POST', data);
     setSession(session);
-    search = '';
-    category = '';
+    search = category = sortOrder = '';
     await renderLocation();
   });
 }
 
+function renderInvitation(token) {
+  renderId++;
+  closeDialog();
+  app.innerHTML = '<main class="login"><section class="login-side">' + brand +
+    '<div><h1>Приєднуйся до команди</h1><p>Створи обліковий запис, щоб отримати доступ до робочої бази знань.</p></div></section>' +
+    '<section class="login-main"><div class="login-card">' +
+    (workspaceName ? '<div class="workspace-label"><span>Робочий простір</span><strong>' + escapeText(workspaceName) + '</strong></div>' : '') +
+    '<h2>Прийняти запрошення</h2><p class="muted">Вкажи ім’я та придумай пароль від 16 символів.</p>' +
+    '<form class="fields"><label class="field">Ім’я<input name="name" autocomplete="name" maxlength="100" required></label>' +
+    '<label class="field">Новий пароль<input name="password" type="password" autocomplete="new-password" minlength="16" maxlength="128" required></label>' +
+    '<label class="field">Повтори пароль<input name="repeatPassword" type="password" autocomplete="new-password" minlength="16" maxlength="128" required></label>' +
+    '<p class="error" role="alert" hidden></p><button type="submit" class="button primary">Створити обліковий запис</button>' +
+    '<button type="button" class="button" id="invite-back">До входу</button></form></div></section></main>';
+  app.querySelector('#invite-back').addEventListener('click', () => start());
+  bindForm(app.querySelector('form'), async ({name, password, repeatPassword}) => {
+    if (password !== repeatPassword) throw new Error('Паролі не збігаються.');
+    const {email} = await request('/invitations/accept', 'POST', {token, name, password});
+    currentUser = null;
+    csrfToken = '';
+    renderLogin();
+    app.querySelector('[name="email"]').value = email;
+    app.querySelector('[name="password"]').focus();
+    notify('Обліковий запис створено. Тепер увійди зі своїм паролем.');
+  });
+}
+
+function takeInvitationToken() {
+  if (publicDemo || demoAccounts || !location.hash.startsWith('#invite=')) return '';
+  const token = location.hash.slice('#invite='.length);
+  history.replaceState(history.state, '', location.pathname + location.search);
+  return token;
+}
+
 function setSession(session) {
   currentUser = session.user;
+  csrfToken = session.csrfToken || '';
   categories = session.categories;
   devices = session.devices || {};
 }
@@ -156,26 +219,33 @@ function navButton(target, label, symbol) {
 
 function renderShell(label, contents, options = {}) {
   app.innerHTML = '<div class="shell"><aside class="sidebar">' + brand +
-    '<nav aria-label="Розділи бази знань">' + navButton('articles', 'Інструкції', 'book') +
-    navButton('diagnostics', 'Підібрати рішення', 'search') +
-    (canEdit() ? navButton('archive', 'Архів', 'archive') + navButton('reports', 'Неточності', 'flag') : '') +
+    (workspaceName ? '<div class="workspace-label"><span>Робочий простір</span><strong>' + escapeText(workspaceName) + '</strong></div>' : '') +
+    '<button id="menu" class="button subtle icon-button" aria-label="Меню" aria-controls="sections" aria-expanded="false">' + icon('menu') + '</button>' +
+    '<nav id="sections" aria-label="Розділи бази знань"><span class="nav-label">Робочий простір</span>' + navButton('articles', 'Інструкції', 'book') + navButton('saved', 'Збережені', 'bookmark') + navButton('recent', 'Нещодавні', 'history') + navButton('routes', 'Навчальні маршрути', 'route') +
+    navButton('diagnostics', 'Підібрати рішення', 'pulse') +
+    (canEdit() ? '<span class="nav-label">Керування</span>' + navButton('archive', 'Архів', 'archive') + navButton('reports', 'Неточності', 'flag') : '') +
     (currentUser.role === 'admin' ? navButton('users', 'Користувачі', 'users') : '') +
-    '</nav>' + (publicDemo ? '<small class="muted">Публічне демо<br>Зміни зберігаються у твоєму браузері.</small>' : '') +
+    '</nav>' + (publicDemo ? '<small class="demo-note"><strong>Деморежим</strong>Зміни зберігаються в цьому браузері.</small>' : '') +
     '<div class="sidebar-account"><span class="avatar" aria-hidden="true">' + escapeText(currentUser.name[0]) + '</span>' +
     '<span class="account-text"><strong>' + escapeText(currentUser.name) + '</strong><small>' + roles[currentUser.role] + '</small></span>' +
     '<button class="button subtle icon-button" id="logout" type="button" aria-label="Вийти" title="Вийти">' + icon('logout') + '</button></div></aside>' +
     '<div class="workspace"><header class="topbar"><div class="breadcrumbs"><span>База знань</span><span aria-hidden="true">/</span><span>' + label + '</span></div>' +
     (options.create ? '<button class="button primary" id="create" type="button">' + icon('plus') + 'Створити інструкцію</button>' : '') +
     '</header><main class="content" id="content">' + contents + '</main></div></div>';
+  const menu = app.querySelector('#menu');
+  menu.addEventListener('click', () => {
+    const open = menu.getAttribute('aria-expanded') !== 'true';
+    menu.setAttribute('aria-expanded', String(open));
+    menu.innerHTML = icon(open ? 'close' : 'menu');
+  });
   app.querySelectorAll('[data-page]').forEach(button => button.addEventListener('click', () => {
+    if (menu.getAttribute('aria-expanded') === 'true') menu.click();
     if (currentPath() !== '/' || page !== button.dataset.page) openPage(button.dataset.page);
   }));
   app.querySelector('#logout').addEventListener('click', async () => {
     try {
       await request('/logout', 'POST');
       currentUser = null;
-      diagnosticDraft = {device: 'printer', model: '', symptom: ''};
-      diagnosticMatches = null;
       history.replaceState({}, '', publicDemo ? '#/' : '/');
       renderLogin();
     } catch (error) {
@@ -194,6 +264,7 @@ function go(path, state = {}) {
 
 function openPage(target, preserveFilters = false) {
   if (!preserveFilters) {
+    sortOrder = '';
     search = '';
     category = '';
   }
@@ -202,6 +273,7 @@ function openPage(target, preserveFilters = false) {
 
 async function renderLocation() {
   const id = ++renderId;
+  window.scrollTo(0, 0);
   clearTimeout(searchTimer);
   if (!currentUser) return;
   const match = /^\/instructions\/(\d+)$/.exec(currentPath());
@@ -211,53 +283,193 @@ async function renderLocation() {
   }
   const target = history.state?.section;
   if (target === 'diagnostics') renderDiagnostics();
+  else if (target === 'routes') await renderLearningRoutes(id);
   else if (target === 'reports' && canEdit()) await renderReports(id);
   else if (target === 'users' && currentUser.role === 'admin') await renderUsers(id);
-  else renderLibrary(target === 'archive' && canEdit());
+  else renderLibrary(target === 'archive' && canEdit(), target === 'saved', target === 'recent');
 }
 
-function renderLibrary(archived) {
-  page = archived ? 'archive' : 'articles';
-  const label = archived ? 'Архів' : 'Інструкції';
-  const intro = archived ? '<h1 class="section-title">Архів інструкцій</h1>' : '<h1>Корпоративна база знань</h1><p>Знайди потрібну технічну інструкцію або робочий порядок дій.</p>';
-  const filters = ['', ...categories].map(value =>
-    '<button type="button" class="filter" data-category="' + escapeText(value) + '" aria-pressed="' + (category === value) + '">' + escapeText(value || 'Усі категорії') + '</button>'
-  ).join('');
+// Keep document content on the server. Only the last opened IDs and revisions live in this tab.
+function recentItems() {
+  try {
+    const items = JSON.parse(sessionStorage.getItem('techno.recent.' + currentUser.id));
+    return Array.isArray(items) ? items.filter(item => Number.isInteger(item?.id) && Number.isInteger(item.version)).slice(0, 20) : [];
+  } catch {
+    return [];
+  }
+}
+
+function setRecent(items) {
+  try {
+    sessionStorage.setItem('techno.recent.' + currentUser.id, JSON.stringify(items));
+  } catch {
+    notify('Браузер не дозволяє зберегти історію переглядів.');
+  }
+}
+
+function rememberArticle({id, version}) {
+  setRecent([{id, version}, ...recentItems().filter(item => item.id !== id)].slice(0, 20));
+}
+
+function orderArticles(articles, recent, order) {
+  if (recent) {
+    const accessible = new Map(articles.map(article => [article.id, article]));
+    articles = recent.flatMap(({id, version}) => {
+      const article = accessible.get(id);
+      return article ? [{...article, changed: article.version > version}] : [];
+    });
+  }
+  if (order === 'title') articles.sort((a, b) => a.title.localeCompare(b.title, 'uk', {numeric:true}));
+  if (order === 'updated') articles.sort((a, b) => b.updated_at.localeCompare(a.updated_at) || b.id - a.id);
+  return articles;
+}
+
+function libraryControls(saved, recent) {
+  return '<div class="display-options"><label class="sort">' + icon('sort') +
+    '<select id="order" aria-label="Сортування">' +
+    (saved || recent ? '<option value="default">' + (recent ? 'За переглядом' : 'За збереженням') + '</option>' : '') +
+    '<option value="updated">За оновленням</option><option value="title">За назвою</option></select></label>' +
+    '<div class="switch-view" role="group" aria-label="Вигляд інструкцій">' +
+    ['grid','list'].map((view, i) => '<button type="button" data-view="' + view + '" aria-pressed="' + (layout === view) +
+      '" title="' + (i ? 'Список' : 'Картки') + '" aria-label="' + (i ? 'Список' : 'Картки') + '">' + icon(view) + '</button>').join('') +
+    '</div></div>';
+}
+
+document.addEventListener('keydown', event => {
+  if (dialog.open || !currentUser || event.altKey || event.isComposing) return;
+  const typing = event.target.matches('input, textarea, select, [contenteditable]');
+  const shortcut = (event.ctrlKey || event.metaKey) && event.code === 'KeyK';
+  if (shortcut || (!typing && !event.ctrlKey && !event.metaKey && event.key === '/')) {
+    event.preventDefault();
+    if (!app.querySelector('#search')) openPage('articles');
+    const input = app.querySelector('#search');
+    input?.focus();
+    input?.select();
+  }
+});
+
+function renderLibrary(archived, savedOnly, recent) {
+  page = recent ? 'recent' : savedOnly ? 'saved' : archived ? 'archive' : 'articles';
+  const isHome = page === 'articles';
+  const label = recent ? 'Нещодавні' : savedOnly ? 'Збережені' : archived ? 'Архів' : 'Інструкції';
+  const intro = recent ? '<h1>Нещодавні інструкції</h1><p>Останні 20 інструкцій, відкритих у цій вкладці.</p>' :
+    savedOnly ? '<h1>Збережені інструкції</h1><p>Твоя добірка для щоденної роботи.</p>' :
+    archived ? '<h1>Архів інструкцій</h1>' : '<h1>База знань</h1><p>Шукай за назвою, ключовими словами або текстом інструкції.</p>';
+  const filter = value => '<button type="button" class="filter" data-category="' + escapeText(value) +
+    '" aria-pressed="' + (category === value) + '">' + escapeText(value || 'Усі') + '</button>';
+  const filters = categories.length <= 4 ? ['', ...categories].map(filter).join('') :
+    '<select id="category" aria-label="Категорія">' + ['', ...categories].map(value =>
+      '<option value="' + escapeText(value) + '"' + (category === value ? ' selected' : '') + '>' +
+      escapeText(value || 'Усі категорії') + '</option>').join('') + '</select>';
   renderShell(label,
-    '<section class="' + (archived ? 'section-head' : 'hero') + '">' + intro +
-    (archived ? '' : '<div class="hero-art" aria-hidden="true"><span></span><span></span><span>' + icon('file') + '</span></div>') +
-    '<label class="searchbox">' + icon('search') + '<span class="visually-hidden">Пошук інструкцій</span><input type="search" id="search" value="' + escapeText(search) + '" placeholder="Пошук за назвою або ключовими словами" maxlength="150"></label></section>' +
-    '<div class="toolbar"><div><h2>' + (archived ? 'Архівовані матеріали' : 'Інструкції') + '</h2><p class="count" id="count" aria-live="polite"></p></div><div class="filter-row" aria-label="Категорії">' + filters + '</div></div>' +
-    '<div id="results" aria-busy="true"><p class="empty">Завантаження інструкцій…</p></div>',
-    { create: !archived && canEdit() });
+    '<section class="hero' + (isHome ? '' : ' small-hero') + '">' + intro +
+    '<label class="searchbox">' + icon('search') + '<span class="visually-hidden">Пошук інструкцій</span><input type="search" id="search" value="' +
+    escapeText(search) + '" aria-keyshortcuts="Control+k Meta+k /" placeholder="Шукати інструкцію…" maxlength="150"><kbd>' +
+    (/Mac/.test(navigator.platform) ? '⌘ K' : 'Ctrl K') + '</kbd></label></section>' +
+    (isHome ? '<div id="shortcuts"><section id="quick-bookmarks" class="quick-bookmarks" hidden></section><section id="resume-checklists" class="resume-section" hidden></section></div>' : '') +
+    '<div class="toolbar"><h2>Інструкції <span class="count" id="count" aria-live="polite"></span></h2>' +
+    (recent && recentItems().length ? '<button class="button compact" id="clear-recent">Очистити історію</button>' : '') +
+    '</div><div class="library-tools"><div class="filter-row" aria-label="Категорії">' + filters + '</div>' +
+    libraryControls(savedOnly, recent) + '</div><div id="results" data-layout="' + layout +
+    '" aria-busy="true"><p class="empty">Завантаження інструкцій…</p></div>', { create: isHome && canEdit() });
+
+  const refresh = () => {
+    clearTimeout(searchTimer);
+    updateList(archived, savedOnly, recent);
+  };
+  const order = app.querySelector('#order');
+  if ([...order.options].some(option => option.value === sortOrder)) order.value = sortOrder;
+  order.addEventListener('change', () => {
+    sortOrder = order.value;
+    refresh();
+  });
+  app.querySelectorAll('[data-view]').forEach(button => button.addEventListener('click', () => {
+    layout = button.dataset.view;
+    app.querySelector('#results').dataset.layout = layout;
+    app.querySelectorAll('[data-view]').forEach(item => item.setAttribute('aria-pressed', String(item === button)));
+  }));
+  app.querySelector('#clear-recent')?.addEventListener('click', () => {
+    setRecent([]);
+    openPage('recent');
+  });
   app.querySelector('#search').addEventListener('input', event => {
     search = event.target.value;
     listId++;
     clearTimeout(searchTimer);
-    searchTimer = setTimeout(() => updateList(archived), 150);
+    searchTimer = setTimeout(refresh, 150);
+  });
+  app.querySelector('#category')?.addEventListener('change', event => {
+    category = event.target.value;
+    refresh();
   });
   app.querySelectorAll('[data-category]').forEach(button => button.addEventListener('click', () => {
     category = button.dataset.category;
     app.querySelectorAll('[data-category]').forEach(filter => filter.setAttribute('aria-pressed', String(filter === button)));
-    clearTimeout(searchTimer);
-    updateList(archived);
+    refresh();
   }));
-  updateList(archived);
+  refresh();
+  if (isHome) {
+    void renderQuickBookmarks();
+    void renderResumeChecklists();
+  }
 }
 
-async function updateList(archived) {
+async function renderQuickBookmarks() {
+  const section = app.querySelector('#quick-bookmarks');
+  if (!section) return;
+  const id = ++quickBookmarksId;
+  try {
+    const items = await request('/articles?saved=1');
+    if (!section.isConnected || id !== quickBookmarksId) return;
+    section.hidden = !items.length;
+    if (!items.length) return;
+    section.innerHTML = '<div class="quick-bookmarks-head"><h2>Швидкий доступ</h2>' +
+      '<button class="button compact" id="all-bookmarks" type="button">Усі збережені</button></div>' +
+      '<div class="quick-bookmarks-links">' + items.slice(0, 4).map(item =>
+        '<a data-article href="' + articleHref(item.id) + '">' + icon('bookmark') +
+        '<span>' + escapeText(item.title) + '</span></a>').join('') + '</div>';
+    section.querySelector('#all-bookmarks').addEventListener('click', () => openPage('saved'));
+  } catch {
+    // A secondary panel does not block normal search.
+  }
+}
+
+async function renderResumeChecklists() {
+  const section = app.querySelector('#resume-checklists');
+  try {
+    const items = await request('/checklists/in-progress');
+    if (!section.isConnected || !items.length) return;
+    section.innerHTML = '<h2>Продовжити роботу</h2><p class="muted">Твої незавершені чеклісти</p><div class="resume-grid">' +
+      items.map(item => '<a class="resume-card" data-article href="' + articleHref(item.id) + '">' +
+        '<span class="resume-category">' + escapeText(item.category) + '</span><strong>' + escapeText(item.title) + '</strong>' +
+        '<progress value="' + item.completed + '" max="' + item.total + '" aria-label="Прогрес"></progress>' +
+        '<span class="resume-count">' + item.completed + ' із ' + item.total + ' кроків</span></a>').join('') + '</div>';
+    section.hidden = false;
+  } catch {
+    // The instruction list remains usable if the optional resume panel is unavailable.
+  }
+}
+
+async function updateList(archived, savedOnly, recent) {
+  const shortcuts = app.querySelector('#shortcuts');
+  if (shortcuts) shortcuts.hidden = Boolean(search.trim() || category);
   const results = app.querySelector('#results');
   const count = app.querySelector('#count');
   const query = new URLSearchParams({ q: search, category, archived: archived ? '1' : '0' });
+  if (savedOnly) query.set('saved', '1');
   const id = ++listId;
   results.setAttribute('aria-busy', 'true');
   try {
-    const articles = await request('/articles?' + query);
+    const records = await request('/articles?' + query);
     if (!results.isConnected || id !== listId) return;
-    count.textContent = 'Знайдено: ' + articles.length;
+    const articles = orderArticles(records, recent ? recentItems() : null, app.querySelector('#order').value);
+    count.textContent = String(articles.length);
     results.innerHTML = articles.length ? '<div class="cards">' + articles.map(renderCard).join('') + '</div>' :
-      '<p class="empty">' + (search.trim() || category ? 'За вашим запитом нічого не знайдено' :
+      '<p class="empty">' + (search.trim() || category ? 'Нічого не знайдено. Зміни запит або категорію.' :
+        recent ? 'Тут з’являться інструкції, які ти відкриєш у цій вкладці.' :
+        savedOnly ? 'Ще немає закладок. Натисни значок закладки біля потрібної інструкції.' :
         archived ? 'В архіві поки немає інструкцій.' : 'Інструкцій поки немає.') + '</p>';
+    bindBookmarks(results, () => savedOnly ? updateList(false, true) : renderQuickBookmarks());
   } catch (error) {
     if (results.isConnected && id === listId) results.innerHTML = '<p class="error" role="alert">' + escapeText(error.message) + '</p>';
   } finally {
@@ -265,18 +477,182 @@ async function updateList(archived) {
   }
 }
 
+function bookmarkButton(article, compact = false) {
+  return '<button type="button" class="button bookmark-button' + (compact ? ' icon-button bookmark-card-button' : '') +
+    '" data-bookmark="' + article.id + '" aria-label="Закладка: ' + escapeText(article.title) +
+    '" aria-pressed="' + Boolean(article.saved) + '" title="' + (article.saved ? 'Прибрати зі збережених' : 'Зберегти інструкцію') + '">' +
+    icon('bookmark') + (compact ? '' : '<span>' + (article.saved ? 'Збережено' : 'Зберегти') + '</span>') + '</button>';
+}
+
+function bindBookmarks(root, onChange = () => {}) {
+  root.querySelectorAll('[data-bookmark]').forEach(button => button.addEventListener('click', async () => {
+    button.disabled = true;
+    try {
+      const {saved} = await request('/articles/' + button.dataset.bookmark + '/bookmark', 'PATCH',
+        {saved: button.getAttribute('aria-pressed') !== 'true'});
+      if (!button.isConnected) return;
+      button.setAttribute('aria-pressed', String(saved));
+      button.title = saved ? 'Прибрати зі збережених' : 'Зберегти інструкцію';
+      const label = button.querySelector('span');
+      if (label) label.textContent = saved ? 'Збережено' : 'Зберегти';
+      notify(saved ? 'Додано до збережених' : 'Прибрано зі збережених');
+      void onChange();
+    } catch (error) {
+      if (button.isConnected) notify(error.message);
+    } finally {
+      button.disabled = false;
+    }
+  }));
+}
+
 function renderCard(article) {
-  const [symbol, tone] = categoryStyles[article.category] || ['file', ''];
-  return '<a class="article-card" data-article href="' + articleHref(article.id) + '">' +
+  const [symbol, tone] = Object.hasOwn(categoryStyles, article.category) ? categoryStyles[article.category] : ['file', ''];
+  return '<div class="article-card-group' + (!article.archived ? ' with-bookmark' : '') + '">' +
+    '<a class="article-card" data-article href="' + articleHref(article.id) + '">' +
     '<div class="card-top"><span class="tile-icon ' + tone + '">' + icon(symbol) + '</span><span class="chip">' + escapeText(article.category) + '</span></div>' +
-    '<h3>' + escapeText(article.title) + '</h3><p>' + escapeText(article.excerpt) + '</p>' +
-    '<div class="card-bottom">Оновлено ' + formatDate(article.updated_at) + '</div></a>';
+    '<div class="card-text"><h3>' + escapeText(article.title) + '</h3><p>' +
+    escapeText(article.excerpt.split(/\s+(?:1\. |\- \[ \] )/)[0]) + '</p></div>' +
+    '<div class="card-bottom">' + icon('history') + formatDate(article.updated_at) +
+    (article.changed ? '<strong>Нова версія</strong>' : '') + '</div></a>' +
+    (!article.archived ? bookmarkButton(article, true) : '') + '</div>';
 }
 
 function deviceOptions(selected, includeGeneral = false) {
   return (includeGeneral ? '<option value="">Загальна інструкція</option>' : '') +
     Object.entries(devices).map(([key, label]) =>
       '<option value="' + key + '"' + (key === selected ? ' selected' : '') + '>' + escapeText(label) + '</option>').join('');
+}
+
+async function renderLearningRoutes(id) {
+  page = 'routes';
+  renderShell('Маршрути', '<header class="section-head route-intro">' +
+    '<h1 class="section-title">Навчальні маршрути</h1><p class="muted">Проходь інструкції у потрібному порядку та продовжуй зі свого наступного кроку.</p>' +
+    (canEdit() ? '<button type="button" id="create-route" class="button primary">' + icon('plus') + 'Створити маршрут</button>' : '') +
+    '</header><div class="route-stack" id="learning-routes"><p class="empty">Завантаження маршрутів…</p></div>');
+  const list = app.querySelector('#learning-routes');
+  app.querySelector('#create-route')?.addEventListener('click', () => openRouteEditor());
+  try {
+    const routes = await request('/learning-routes');
+    if (id !== renderId) return;
+    list.innerHTML = routes.length ? routes.map(renderLearningRoute).join('') :
+      '<p class="empty">Маршрутів ще немає.' + (canEdit() ? ' Створи перший із наявних інструкцій.' : '') + '</p>';
+    for (const route of routes) {
+      const card = list.querySelector('[data-route="' + route.id + '"]');
+      fillRouteProgress(card, route);
+      card.querySelector('[data-edit-route]')?.addEventListener('click', () => openRouteEditor(route));
+      card.addEventListener('change', async event => {
+        const control = event.target.closest('[data-route-step]');
+        if (!control) return;
+        const step = route.steps.find(item => item.id === Number(control.dataset.routeStep));
+        control.disabled = true;
+        try {
+          const {done} = await request('/learning-routes/' + route.id + '/progress', 'PATCH',
+            {articleId:step.id, version:step.version, done:control.checked});
+          step.done = done;
+          fillRouteProgress(card, route);
+        } catch (error) {
+          control.checked = step.done;
+          if (card.isConnected) notify(error.message);
+        } finally {
+          control.disabled = false;
+        }
+      });
+    }
+  } catch (error) {
+    if (id === renderId) list.innerHTML = '<p class="error" role="alert">' + escapeText(error.message) + '</p>';
+  }
+}
+
+function renderLearningRoute(route) {
+  return '<section class="panel learning-route" data-route="' + route.id + '">' +
+    '<header class="learning-route-head"><div><h2>' + escapeText(route.title) + '</h2>' +
+    (route.summary ? '<p class="muted">' + escapeText(route.summary) + '</p>' : '') + '</div>' +
+    (canEdit() ? '<button type="button" class="button compact" data-edit-route>' + icon('edit') + 'Редагувати</button>' : '') + '</header>' +
+    '<div class="learning-route-progress"><p data-route-count aria-live="polite"></p><progress value="0" max="' + route.steps.length +
+    '" aria-label="Прогрес маршруту"></progress></div>' +
+    '<ol class="learning-route-steps">' + route.steps.map((step, index) =>
+      '<li><span class="route-number" aria-hidden="true">' + (index + 1) + '</span>' +
+      (step.available ? '<a data-article href="' + articleHref(step.id) + '">' + escapeText(step.title) + '</a>' :
+        '<span class="muted">Інструкція недоступна</span>') +
+      '<span class="route-next" data-route-next="' + step.id + '" hidden>Наступний крок</span>' +
+      (step.available ? '<label class="route-done"><input type="checkbox" data-route-step="' + step.id +
+        '" aria-label="Виконано: ' + escapeText(step.title) + '"' + (step.done ? ' checked' : '') + '><span>Готово</span></label>' : '') +
+      '</li>').join('') + '</ol></section>';
+}
+
+function fillRouteProgress(card, route) {
+  const done = route.steps.filter(step => step.done).length;
+  const next = route.steps.find(step => step.available && !step.done);
+  card.querySelector('progress').value = done;
+  card.querySelector('[data-route-count]').textContent = done === route.steps.length ? 'Маршрут пройдено' :
+    'Виконано ' + done + ' із ' + route.steps.length;
+  card.querySelectorAll('[data-route-next]').forEach(badge => {
+    badge.hidden = Number(badge.dataset.routeNext) !== next?.id;
+  });
+}
+
+async function openRouteEditor(route) {
+  const id = renderId;
+  try {
+    const available = await request('/articles');
+    if (id !== renderId) return;
+    if (!available.length) {
+      notify('Спочатку створи хоча б одну інструкцію.');
+      return;
+    }
+    let order = route ? route.steps.map(step => step.id) : [];
+    const articles = new Map(available.map(item => [item.id, item.title]));
+    modalForm(route ? 'Редагувати маршрут' : 'Створити маршрут',
+      '<label class="field">Назва маршруту<input name="title" required maxlength="120" value="' + escapeText(route?.title) + '"></label>' +
+      '<label class="field">Опис<textarea name="summary" rows="3" maxlength="500">' + escapeText(route?.summary) + '</textarea></label>' +
+      '<label class="field">Додати інструкцію<select id="route-article-choice"></select></label>' +
+      '<button type="button" class="button" id="route-add-step">Додати крок</button>' +
+      '<ol class="route-order" id="route-order"></ol>', 'Зберегти маршрут', async data => {
+        await request(route ? '/learning-routes/' + route.id : '/learning-routes', route ? 'PATCH' : 'POST',
+          {...data, steps:order, ...(route ? {revision:route.revision} : {})});
+        closeDialog();
+        notify('Маршрут збережено');
+        await renderLocation();
+      });
+    const choice = dialog.querySelector('#route-article-choice');
+    const list = dialog.querySelector('#route-order');
+    const add = dialog.querySelector('#route-add-step');
+    function draw() {
+      const remaining = available.filter(item => !order.includes(item.id));
+      choice.innerHTML = remaining.length ? remaining.map(item =>
+        '<option value="' + item.id + '">' + escapeText(item.title) + '</option>').join('') :
+        '<option value="">Немає інших інструкцій</option>';
+      add.disabled = !remaining.length || order.length >= 20;
+      list.innerHTML = order.map((articleId, index) => '<li><span>' + escapeText(articles.get(articleId) || 'Недоступна інструкція') +
+        '</span><div class="row"><button type="button" class="button compact icon-button" aria-label="Підняти крок ' + (index + 1) +
+        '" data-order="up" data-index="' + index + '"' + (index === 0 ? ' disabled' : '') + '>' + icon('routeUp') + '</button>' +
+        '<button type="button" class="button compact icon-button" aria-label="Опустити крок ' + (index + 1) +
+        '" data-order="down" data-index="' + index + '"' + (index === order.length - 1 ? ' disabled' : '') + '>' + icon('routeDown') + '</button>' +
+        '<button type="button" class="button compact" aria-label="Прибрати крок ' + (index + 1) + '" data-order="remove" data-index="' + index +
+        '">Прибрати</button></div></li>').join('');
+    }
+    add.addEventListener('click', () => {
+      const selected = Number(choice.value);
+      if (articles.has(selected) && !order.includes(selected) && order.length < 20) {
+        order.push(selected);
+        draw();
+      }
+    });
+    list.addEventListener('click', event => {
+      const button = event.target.closest('[data-order]');
+      if (!button) return;
+      const index = Number(button.dataset.index);
+      if (button.dataset.order === 'remove') order.splice(index, 1);
+      else {
+        const other = index + (button.dataset.order === 'up' ? -1 : 1);
+        [order[index], order[other]] = [order[other], order[index]];
+      }
+      draw();
+    });
+    draw();
+  } catch (error) {
+    if (id === renderId) notify(error.message);
+  }
 }
 
 function renderDiagnostics() {
@@ -380,6 +756,74 @@ function supportForm() {
   });
 }
 
+function checklistCount(done, total) {
+  return done === total ? 'Усі кроки виконано' : 'Виконано ' + done + ' із ' + total;
+}
+
+function renderInstructionBody(article) {
+  const steps = article.checklist || [];
+  if (!steps.length) return '<div class="panel article-body">' + escapeText(article.body) + '</div>';
+  const byLine = new Map(steps.map(step => [step.line, step]));
+  const done = steps.filter(step => step.done).length;
+  return '<section class="panel article-body with-checklist" id="article-checklist">' +
+    '<header class="checklist-status"><div><h2>Чекліст виконання</h2><p id="checklist-count" aria-live="polite">' + checklistCount(done, steps.length) + '</p></div>' +
+    '<progress id="checklist-progress" value="' + done + '" max="' + steps.length + '" aria-label="Прогрес чекліста"></progress></header>' +
+    article.body.split('\n').map((line, index) => {
+      const step = byLine.get(index);
+      if (!step) return '<div class="instruction-line">' + escapeText(line) + '</div>';
+      return '<label class="checklist-step"><input type="checkbox" data-step="' + step.line + '"' +
+        (step.done ? ' checked' : '') + (article.archived ? ' disabled' : '') + '><span>' + escapeText(step.text) + '</span></label>';
+    }).join('') + '<p id="checklist-error" class="error" role="alert" hidden></p></section>';
+}
+
+function bindChecklist(content, article) {
+  const section = content.querySelector('#article-checklist');
+  if (!section || article.archived) return;
+  const inputs = [...section.querySelectorAll('[data-step]')];
+  const errorBox = section.querySelector('#checklist-error');
+  let saved = new Map(article.checklist.map(step => [step.line, step.done]));
+  const pending = new Map();
+  let saving = false;
+  section.addEventListener('change', event => {
+    const input = event.target.closest('[data-step]');
+    if (!input) return;
+    pending.set(Number(input.dataset.step), input.checked);
+    if (!saving) void savePending();
+  });
+
+  async function savePending() {
+    saving = true;
+    section.setAttribute('aria-busy', 'true');
+    errorBox.hidden = true;
+    try {
+      while (section.isConnected && pending.size) {
+        const [line, done] = pending.entries().next().value;
+        pending.delete(line);
+        const {checklist} = await request('/articles/' + article.id + '/checklist', 'PATCH',
+          {version:article.version, line, done});
+        saved = new Map(checklist.map(step => [step.line, step.done]));
+        for (const control of inputs) {
+          const key = Number(control.dataset.step);
+          control.checked = pending.has(key) ? pending.get(key) : saved.get(key);
+        }
+        const completed = checklist.filter(step => step.done).length;
+        section.querySelector('#checklist-progress').value = completed;
+        section.querySelector('#checklist-count').textContent = checklistCount(completed, checklist.length);
+      }
+    } catch (error) {
+      pending.clear();
+      if (section.isConnected) {
+        for (const control of inputs) control.checked = saved.get(Number(control.dataset.step));
+        errorBox.textContent = error.message;
+        errorBox.hidden = false;
+      }
+    } finally {
+      saving = false;
+      section.setAttribute('aria-busy', 'false');
+    }
+  }
+}
+
 async function renderDetail(articleId, id) {
   page = 'detail';
   renderShell('Інструкція', '<p class="empty">Завантаження інструкції…</p>');
@@ -387,24 +831,47 @@ async function renderDetail(articleId, id) {
     const article = await request('/articles/' + articleId);
     if (id !== renderId) return;
     const content = app.querySelector('#content');
-    content.innerHTML = '<article class="detail"><button id="back" type="button" class="button">До списку інструкцій</button><header class="section-head">' +
+    if (!article.archived) rememberArticle(article);
+    content.innerHTML = '<article class="detail"><div class="row detail-tools"><button id="back" type="button" class="button">До списку інструкцій</button>' +
+      '<button class="button" id="copy-link" type="button">' + icon('link') + 'Копіювати посилання</button>' +
+      '<button class="button" id="print" type="button">' + icon('print') + 'Друк</button></div><header class="section-head">' +
       '<div class="row"><span class="chip">' + escapeText(article.category) + '</span><span class="chip">Версія ' + article.version + '</span>' +
-      (article.archived ? '<span class="chip">В архіві</span>' : '') + '</div><h1>' + escapeText(article.title) + '</h1>' +
+      (article.archived ? '<span class="chip">В архіві</span>' : '') +
+      (!article.archived ? bookmarkButton(article) : '') + '</div><h1>' + escapeText(article.title) + '</h1>' +
       '<p class="muted">Оновлено ' + formatDate(article.updated_at) + ' · ' + escapeText(article.author) + '</p></header>' +
       ((article.device || article.model || article.symptoms) ? '<dl class="panel applicability"><div><dt>Обладнання</dt><dd>' +
       escapeText(devices[article.device] || 'Загальна інструкція') + '</dd></div><div><dt>Моделі</dt><dd>' +
       escapeText(article.model || 'Загальні дії для цього типу') + '</dd></div>' +
       (article.symptoms ? '<div><dt>Симптоми</dt><dd>' + escapeText(article.symptoms) + '</dd></div>' : '') + '</dl>' : '') +
-      '<div class="panel article-body">' + escapeText(article.body) + '</div><div class="row detail-actions">' +
+      renderInstructionBody(article) + '<div class="row detail-actions">' +
       '<button class="button" data-action="history">' + icon('history') + 'Історія версій</button>' +
       (!article.archived ? '<button class="button" data-action="report">' + icon('flag') + 'Повідомити про неточність</button>' : '') +
       (canEdit() && !article.archived ? '<button class="button" data-action="edit">' + icon('edit') + 'Редагувати</button>' : '') +
       (canEdit() ? '<button class="button" data-action="archive">' + icon('archive') + (article.archived ? 'Повернути з архіву' : 'Архівувати') + '</button>' : '') +
       '</div></article>';
+    content.querySelector('#print').addEventListener('click', () => window.print());
+    content.querySelector('#copy-link').addEventListener('click', async () => {
+      const url = new URL(articleHref(article.id), location.href).href;
+      try {
+        await navigator.clipboard.writeText(url);
+        notify('Посилання скопійовано');
+      } catch {
+        if (!content.isConnected) return;
+        openDialog('Скопіюй посилання', '<label class="field">Адреса інструкції<input readonly value="' + escapeText(url) + '"></label>');
+        dialog.querySelector('input').select();
+      }
+    });
+    bindChecklist(content, article);
+    bindBookmarks(content);
     const fromDiagnosis = history.state?.fromDiagnosis;
-    const backTarget = fromDiagnosis ? 'diagnostics' : (article.archived ? 'archive' : 'articles');
+    const fromSaved = history.state?.fromSaved;
+    const fromRoute = history.state?.fromRoute;
+    const backTarget = history.state?.fromRecent ? 'recent' : fromRoute ? 'routes' : fromDiagnosis ? 'diagnostics' : fromSaved ? 'saved' : (article.archived ? 'archive' : 'articles');
     const back = content.querySelector('#back');
-    if (fromDiagnosis) back.textContent = 'Повернутися до підбору';
+    if (history.state?.fromRecent) back.textContent = 'До нещодавніх';
+    else if (fromRoute) back.textContent = 'До маршрутів';
+    else if (fromDiagnosis) back.textContent = 'Повернутися до підбору';
+    else if (fromSaved) back.textContent = 'До збережених';
     back.addEventListener('click', () => openPage(backTarget, true));
     content.querySelector('[data-action=edit]')?.addEventListener('click', () => articleForm(article));
     content.querySelector('[data-action=report]')?.addEventListener('click', () => reportForm(article));
@@ -437,10 +904,12 @@ function articleForm(article = {}) {
   const updating = Boolean(article.id);
   modalForm(updating ? 'Редагувати інструкцію' : 'Створити інструкцію',
     '<label class="field">Назва<input name="title" value="' + escapeText(article.title) + '" required maxlength="140"></label>' +
-    '<label class="field">Категорія<select name="category">' + categories.map(value =>
+    '<label class="field">Категорія<select name="category">' + [...new Set([...categories, ...(article.category ? [article.category] : [])])].map(value =>
       '<option' + (article.category === value ? ' selected' : '') + '>' + escapeText(value) + '</option>').join('') + '</select></label>' +
     '<label class="field">Ключові слова<input name="keywords" value="' + escapeText(article.keywords) + '" placeholder="Через кому" maxlength="240"></label>' +
     '<label class="field">Текст інструкції<textarea name="body" rows="8" required maxlength="15000">' + escapeText(article.body) + '</textarea></label>' +
+    '<div class="checklist-author"><button type="button" class="button compact" id="insert-checklist">' + icon('plus') +
+    'Додати шаблон чекліста</button><small class="muted">Почни рядок із <code>- [ ]</code>, щоб він став кроком.</small></div>' +
     '<fieldset class="context-fields"><legend>Для підбору за проблемою</legend><div class="fields">' +
     '<label class="field">Тип обладнання<select name="device">' + deviceOptions(article.device, true) + '</select></label>' +
     '<label class="field">Моделі (через кому, за потреби)<input name="model" maxlength="160" value="' + escapeText(article.model) + '" placeholder="Порожнє поле — загальні дії для цього типу"></label>' +
@@ -458,6 +927,17 @@ function articleForm(article = {}) {
         await renderLocation();
       }
     });
+  dialog.querySelector('#insert-checklist').addEventListener('click', () => {
+    const body = dialog.querySelector('[name=body]');
+    const start = body.value.length;
+    const addition = (start ? '\n\n' : '') + '- [ ] Виконай перший крок\n- [ ] Перевір результат\n- [ ] Зафіксуй завершення';
+    if (start + addition.length > body.maxLength) {
+      notify('Скороти текст інструкції, щоб додати чекліст.');
+      return;
+    }
+    body.setRangeText(addition, start, start, 'start');
+    body.focus();
+  });
   dialog.querySelector('[name=title]').focus();
 }
 
@@ -528,10 +1008,83 @@ async function renderReports(id) {
   }
 }
 
+function showInvitationLink(token) {
+  openDialog('Посилання готове', '<div class="fields"><p>Передай посилання лише запрошеній людині. Воно дійсне 48 годин та лише один раз.</p>' +
+    '<label class="field">Посилання-запрошення<input id="invite-link" readonly></label>' +
+    '<button type="button" class="button primary" id="copy-invite">Скопіювати посилання</button></div>');
+  const input = dialog.querySelector('#invite-link');
+  input.value = location.origin + '/#invite=' + token;
+  dialog.querySelector('#copy-invite').addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(input.value);
+      notify('Посилання скопійовано');
+    } catch {
+      input.focus();
+      input.select();
+      notify('Скопіюй виділене посилання вручну.');
+    }
+  });
+}
+
+function inviteEmployee() {
+  modalForm('Запросити працівника',
+    '<p>Обери роль. Працівник сам створить пароль після відкриття посилання.</p>' +
+    '<label class="field">Електронна пошта<input name="email" type="email" maxlength="254" required></label>' +
+    '<label class="field">Роль<select name="role"><option value="reader">Читач</option><option value="editor">Редактор</option></select></label>' +
+    '<small class="muted">Нове посилання для тієї самої пошти скасує попереднє.</small>',
+    'Створити посилання', async data => {
+      const {token} = await request('/invitations', 'POST', data);
+      if (page !== 'users' || !currentUser) return;
+      showInvitationLink(token);
+      await showPendingInvitations(renderId);
+    });
+}
+
+async function showPendingInvitations(id) {
+  const panel = app.querySelector('#pending-invitations');
+  if (!panel) return;
+  try {
+    const pending = await request('/invitations');
+    if (id !== renderId) return;
+    const expiresAt = timestamp => new Intl.DateTimeFormat('uk-UA', {
+      dateStyle: 'medium', timeStyle: 'short',
+    }).format(new Date(timestamp * 1000));
+    panel.innerHTML = pending.length ? pending.map(invite =>
+      '<section class="panel list-item"><div class="stack"><strong>' + escapeText(invite.email) +
+      '</strong><small>' + roles[invite.role] + ' · до ' + expiresAt(invite.expires) + '</small></div>' +
+      '<button type="button" class="button" data-revoke="' + invite.id + '">Відкликати</button></section>').join('') :
+      '<p class="empty">Активних запрошень немає.</p>';
+    panel.querySelectorAll('[data-revoke]').forEach(button => button.addEventListener('click', () => {
+      const invite = pending.find(record => record.id === Number(button.dataset.revoke));
+      modalForm('Відкликати запрошення?',
+        '<p>Посилання для <strong>' + escapeText(invite.email) + '</strong> більше не діятиме.</p>',
+        'Відкликати', async () => {
+          await request('/invitations/' + invite.id, 'PATCH', {});
+          closeDialog();
+          notify('Запрошення відкликано');
+          await showPendingInvitations(id);
+        });
+    }));
+  } catch (error) {
+    if (id === renderId) {
+      panel.textContent = error.message;
+    }
+  }
+}
+
 async function renderUsers(id) {
   page = 'users';
-  renderShell('Користувачі', '<header class="section-head"><h1 class="section-title">Права користувачів</h1><p class="muted">Ролі демонстраційних облікових записів</p></header><div class="list" id="rows"></div>');
+  const canInvite = !publicDemo && !demoAccounts;
+  renderShell('Користувачі', '<header class="section-head"><h1 class="section-title">Права користувачів</h1><p class="muted">' +
+    (canInvite ? 'Учасники й ролі в цьому робочому просторі' : 'Ролі демонстраційних облікових записів') + '</p>' +
+    (canInvite ? '<button class="button primary" id="invite-employee" type="button">' + icon('plus') + 'Запросити працівника</button>' : '') +
+    '</header><div class="list" id="rows"></div>' +
+    (canInvite ? '<section class="invitation-section"><h2>Активні запрошення</h2><div class="list" id="pending-invitations"></div></section>' : ''));
   const rows = app.querySelector('#rows');
+  if (canInvite) {
+    app.querySelector('#invite-employee').addEventListener('click', inviteEmployee);
+    void showPendingInvitations(id);
+  }
   try {
     const users = await request('/users');
     if (id !== renderId) return;
@@ -560,16 +1113,28 @@ app.addEventListener('click', event => {
   const link = event.target.closest('a[data-article]');
   if (link && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
     event.preventDefault();
-    go(publicDemo ? link.hash.slice(1) : link.pathname, {fromDiagnosis: link.hasAttribute('data-diagnosis')});
+    go(publicDemo ? link.hash.slice(1) : link.pathname, {fromDiagnosis: link.hasAttribute('data-diagnosis'), fromSaved: page === 'saved', fromRecent: page === 'recent', fromRoute: page === 'routes'});
   }
 });
 window.addEventListener('popstate', () => {
+  const token = takeInvitationToken();
+  if (token) return renderInvitation(token);
   closeDialog();
   renderLocation();
 });
 
 async function start() {
   try {
+    if (!publicDemo) {
+      const config = await request('/config');
+      demoAccounts = Boolean(config.demoAccounts);
+      workspaceName = config.workspaceName || '';
+      const token = takeInvitationToken();
+      if (token) {
+        renderInvitation(token);
+        return;
+      }
+    }
     setSession(await request('/session'));
     await renderLocation();
   } catch (error) {
