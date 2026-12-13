@@ -6,7 +6,9 @@
 
 Проєкт кваліфікаційної роботи «Розробка та впровадження хмарного прикладного сервісу управління корпоративними знаннями та технічною документацією».
 
-![Темний інтерфейс каталогу інструкцій](https://raw.githubusercontent.com/layyyzi/Techno-Service/9713e04e038620e560d52a03b143b98e5025bb11/docs/catalogue.png)
+[Логотип у SVG](https://raw.githubusercontent.com/layyyzi/Techno-Service/4e4bd37a770357067398ef17f7a1570ccb18d79f/public/brand.svg) · [Логотип у PNG](https://raw.githubusercontent.com/layyyzi/Techno-Service/4e4bd37a770357067398ef17f7a1570ccb18d79f/public/brand.png)
+
+![Темний інтерфейс каталогу інструкцій](https://raw.githubusercontent.com/layyyzi/Techno-Service/4e4bd37a770357067398ef17f7a1570ccb18d79f/docs/catalogue.png)
 
 ## Як спробувати демо
 
