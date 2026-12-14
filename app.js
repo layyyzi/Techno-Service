@@ -237,7 +237,7 @@ async function refreshUpdates(show = false) {
     if (!show || dialog.open) return;
     openDialog('Оновлення збережених', items.length ?
       '<p class="muted">Відкрий інструкцію, щоб позначити оновлення переглянутим.</p><div class="updates-list">' +
-      items.map(item => '<a href="' + articleHref(item.id) + '"><span class="stack"><strong>' + escapeText(item.title) +
+      items.map(item => '<a data-from-version="' + item.seen_version + '" href="' + articleHref(item.id) + '"><span class="stack"><strong>' + escapeText(item.title) +
         '</strong><small>Версія ' + item.seen_version + ' → ' + item.version + ' · ' + formatDate(item.updated_at) +
         '</small></span>' + icon('arrow') + '</a>').join('') + '</div>' :
       '<p class="muted">Нових версій немає. Збережи інструкцію в закладках, щоб стежити за її змінами.</p>');
@@ -246,7 +246,7 @@ async function refreshUpdates(show = false) {
       event.preventDefault();
       closeDialog();
       search = category = sortOrder = '';
-      go(publicDemo ? link.hash.slice(1) : link.pathname, {fromSaved:true});
+      go(publicDemo ? link.hash.slice(1) : link.pathname, {fromSaved:true, fromVersion:Number(link.dataset.fromVersion)});
     }));
   } catch (error) {
     if (show && button.isConnected) notify(error.message);
@@ -364,9 +364,12 @@ async function renderOverview(id) {
       '</strong><p>' + (votes ? 'Позитивних оцінок — ' + helpful + ' із ' + votes : 'Ще немає оцінок') + '</p></section>' +
       '<section class="panel"><h2>Відкриті неточності</h2><strong>' + reports + '</strong>' +
       '<button class="inline-action" id="open-reports">До повідомлень ' + icon('arrow') + '</button></section></div>' +
+      '<section id="search-insights" class="panel search-insights" aria-labelledby="search-insights-title">' +
+      '<h2 id="search-insights-title">Запити без результатів</h2><div id="search-gaps" aria-live="polite"><p class="muted">Завантаження запитів…</p></div></section>' +
       '<div class="toolbar"><h2>Черга перевірки</h2><button class="button compact" id="export">' + icon('download') + 'Завантажити CSV</button></div>' +
       '<div class="filter-row">' + filters.map(([name],i) => '<button class="filter" data-queue="' + i + '">' + name + '</button>').join('') +
       '</div><div id="queue" aria-live="polite"></div>';
+    void showSearchGaps(root.querySelector('#search-gaps'));
     root.querySelector('#open-reports').onclick = () => openPage('reports');
     const buttons = root.querySelectorAll('[data-queue]');
     const download = root.querySelector('#export');
@@ -394,6 +397,28 @@ async function renderOverview(id) {
     };
   } catch (error) {
     if (id === renderId) errorBox(root, error);
+  }
+}
+
+async function showSearchGaps(root) {
+  try {
+    const items = await request('/search-gaps');
+    if (!root.isConnected) return;
+    if (!items.length) {
+      root.innerHTML = '<p class="muted">Поки немає запитів, для яких працівники попросили інструкцію.</p>';
+      return;
+    }
+    root.innerHTML = '<p class="muted">Запити, передані редакторам за останні 90 днів.</p><ul>' +
+      items.map((item, i) => '<li><span class="stack"><strong>' + escapeText(item.query) +
+        '</strong><small>Запитів на інструкцію — ' + item.count + '</small></span>' +
+        '<button type="button" class="button compact" data-gap="' + i + '">' + icon('plus') + 'Створити інструкцію</button></li>').join('') +
+      '</ul>';
+    root.querySelectorAll('[data-gap]').forEach(button => button.onclick = () => {
+      const {query} = items[Number(button.dataset.gap)];
+      articleForm({keywords:query}, true);
+    });
+  } catch (error) {
+    if (root.isConnected) errorBox(root, error);
   }
 }
 
@@ -547,7 +572,7 @@ function renderLibrary(archived, savedOnly, recent) {
   const label = recent ? 'Нещодавні' : savedOnly ? 'Збережені' : archived ? 'Архів' : 'Інструкції';
   const intro = recent ? '<h1>Нещодавні інструкції</h1><p>Останні 20 інструкцій, відкритих у цій вкладці.</p>' :
     savedOnly ? '<h1>Збережені інструкції</h1><p>Твоя добірка для щоденної роботи.</p>' :
-    archived ? '<h1>Архів інструкцій</h1>' : '<h1>База знань</h1><p>Шукай за назвою, ключовими словами або текстом інструкції.</p>';
+    archived ? '<h1>Архів інструкцій</h1>' : '<h1>База знань</h1><p>Шукай за назвою, симптомом або моделлю обладнання.</p>';
   const filter = value => '<button type="button" class="filter" data-category="' + escapeText(value) +
     '" aria-pressed="' + (category === value) + '">' + escapeText(value || 'Усі') + '</button>';
   const filters = categories.length <= 4 ? ['', ...categories].map(filter).join('') :
@@ -656,12 +681,30 @@ async function updateList(archived, savedOnly, recent) {
     const records = await request('/articles?' + query);
     if (!results.isConnected || id !== listId) return;
     const articles = orderArticles(records, recent ? recentItems() : null, app.querySelector('#order').value);
+    const missingQuery = query.get('q').trim();
+    const canReportGap = page === 'articles' && !query.get('category') && missingQuery.length >= 3;
     count.textContent = String(articles.length);
     results.innerHTML = articles.length ? '<div class="cards">' + articles.map(renderCard).join('') + '</div>' :
       '<p class="empty">' + (search.trim() || category ? 'Нічого не знайдено. Зміни запит або категорію.' :
         recent ? 'Тут з’являться інструкції, які ти відкриєш у цій вкладці.' :
         savedOnly ? 'Ще немає закладок. Натисни значок закладки біля потрібної інструкції.' :
-        archived ? 'В архіві поки немає інструкцій.' : 'Інструкцій поки немає.') + '</p>';
+        archived ? 'В архіві поки немає інструкцій.' : 'Інструкцій поки немає.') + '</p>' +
+      (canReportGap ? '<div class="missing-query"><button type="button" class="button" id="report-gap">' +
+        icon('flag') + 'Попросити додати інструкцію</button></div>' : '');
+    results.querySelector('#report-gap')?.addEventListener('click', () => {
+      modalForm('Попросити додати інструкцію',
+        '<p>Редактор побачить текст запиту. Прибери з нього паролі, адреси та персональні дані.</p>' +
+        '<label class="field">Пошуковий запит<input name="query" required minlength="3" maxlength="150" value="' +
+        escapeText(missingQuery) + '"></label>',
+        'Передати запит', async data => {
+          await request('/search-gaps', 'POST', data);
+          if (results.isConnected && id === listId && results.querySelector('#report-gap')) {
+            results.querySelector('.missing-query').innerHTML = '<p role="status">Запит передано редакторам.</p>';
+          }
+          closeDialog();
+          notify('Запит передано редакторам');
+        });
+    });
     bindBookmarks(results, () => savedOnly ? updateList(false, true) : renderQuickBookmarks());
   } catch (error) {
     if (results.isConnected && id === listId) results.innerHTML = '<p class="error" role="alert">' + escapeText(error.message) + '</p>';
@@ -1027,6 +1070,8 @@ async function renderDetail(articleId, id) {
     const article = await request('/articles/' + articleId);
     if (id !== renderId) return;
     const content = app.querySelector('#content');
+    const seenVersion = history.state?.fromVersion || article.seen_version;
+    const hasUpdate = Number.isInteger(seenVersion) && seenVersion < article.version;
     if (!article.archived) rememberArticle(article);
     content.innerHTML = '<article class="detail"><div class="row detail-tools"><button id="back" type="button" class="button">До списку інструкцій</button>' +
       '<button class="button" id="copy-link" type="button">' + icon('link') + 'Копіювати посилання</button>' +
@@ -1042,6 +1087,8 @@ async function renderDetail(articleId, id) {
       (article.archived ? '' : '<div class="review-line">' + reviewLabel(article) +
         (article.reviewer ? '<span>' + escapeText(article.reviewer) + '</span>' : '') +
         (canEdit() ? '<button id="review" class="inline-action">Підтвердити актуальність</button>' : '') + '</div>') +
+      (hasUpdate ? '<div class="version-update row"><span>Доступна версія ' + article.version +
+        '</span><button type="button" class="inline-action" id="show-changes">' + icon('history') + 'Що змінилося</button></div>' : '') +
       renderInstructionBody(article) + (article.archived ? '' : feedbackPanel(article)) + '<div class="row detail-actions">' +
       '<button class="button" data-action="history">' + icon('history') + 'Історія версій</button>' +
       (!article.archived ? '<button class="button" data-action="report">' + icon('flag') + 'Повідомити про неточність</button>' : '') +
@@ -1076,7 +1123,8 @@ async function renderDetail(articleId, id) {
     back.addEventListener('click', () => openPage(backTarget, true));
     content.querySelector('[data-action=edit]')?.addEventListener('click', () => articleForm(article));
     content.querySelector('[data-action=report]')?.addEventListener('click', () => reportForm(article));
-    content.querySelector('[data-action=history]').addEventListener('click', () => showVersions(article.id));
+    content.querySelector('[data-action=history]').addEventListener('click', () => showVersions(article));
+    content.querySelector('#show-changes')?.addEventListener('click', () => showVersions(article, seenVersion));
     content.querySelector('[data-action=archive]')?.addEventListener('click', () => archiveForm(article));
     if (!article.archived && article.saved && article.seen_version < article.version) {
       try {
@@ -1109,13 +1157,22 @@ function modalForm(title, body, submit, handler) {
   bindForm(dialog.querySelector('form'), handler);
 }
 
-function articleForm(article = {}) {
+const articleTemplates = [
+  {label:'Діагностика несправності', body:'Симптоми\nОпиши, що бачить працівник і за яких умов виникає збій.\n\nПеревірка\n- [ ] Визнач, яких пристроїв або користувачів стосується збій.\n- [ ] Запиши повідомлення про помилку та умови відтворення.\n- [ ] Перевір результат після виправлення.\n\nКоли передати в підтримку\nОпиши умови передачі та дані для заявки.'},
+  {label:'Навчання нового працівника', body:'Результат навчання\nОпиши, що працівник має вміти після проходження.\n\nПеред початком\nПереліч необхідні доступи й матеріали.\n\nПрактика\n- [ ] Ознайомся з робочим процесом.\n- [ ] Виконай типове завдання.\n- [ ] Звір результат за прикладом.'},
+  {label:'Робоча процедура', body:'Мета\nОпиши, коли застосовується процедура.\n\nПеред початком\nПереліч потрібні матеріали та доступи.\n\nПорядок дій\n- [ ] Підготуй робоче місце.\n- [ ] Виконай основну операцію.\n- [ ] Перевір і зафіксуй результат.'},
+];
+
+function articleForm(article = {}, fromSearchGap = false) {
   const updating = Boolean(article.id);
   modalForm(updating ? 'Редагувати інструкцію' : 'Створити інструкцію',
     '<label class="field">Назва<input name="title" value="' + escapeText(article.title) + '" required maxlength="140"></label>' +
     '<label class="field">Категорія<select name="category">' + [...new Set([...categories, ...(article.category ? [article.category] : [])])].map(value =>
       '<option' + (article.category === value ? ' selected' : '') + '>' + escapeText(value) + '</option>').join('') + '</select></label>' +
     '<label class="field">Ключові слова<input name="keywords" value="' + escapeText(article.keywords) + '" placeholder="Через кому" maxlength="240"></label>' +
+    '<div class="template-tools"><label class="field">Шаблон<select id="article-template"><option value="">Вибери шаблон</option>' +
+    articleTemplates.map(({label}, i) => '<option value="' + i + '">' + label + '</option>').join('') +
+    '</select></label><button type="button" class="button" id="insert-template" disabled>Додати до тексту</button></div>' +
     '<label class="field">Текст інструкції<textarea name="body" rows="8" required maxlength="15000">' + escapeText(article.body) + '</textarea></label>' +
     '<div class="checklist-author"><button type="button" class="button compact" id="insert-checklist">' + icon('plus') +
     'Додати шаблон чекліста</button><small class="muted">Почни рядок із <code>- [ ]</code>, щоб він став кроком.</small></div>' +
@@ -1129,24 +1186,33 @@ function articleForm(article = {}) {
       const saved = await request(updating ? '/articles/' + article.id : '/articles', updating ? 'PATCH' : 'POST', data);
       closeDialog();
       notify('Інструкцію збережено');
-      if (updating) go('/instructions/' + saved.id);
+      if (updating || fromSearchGap) go('/instructions/' + saved.id, {fromOverview:fromSearchGap});
       else {
         search = '';
         category = '';
         await renderLocation();
       }
     });
-  dialog.querySelector('#insert-checklist').addEventListener('click', () => {
+  const templates = dialog.querySelector('#article-template');
+  const insertTemplate = dialog.querySelector('#insert-template');
+  templates.onchange = () => { insertTemplate.disabled = !templates.value; };
+  insertTemplate.onclick = () => appendBody(articleTemplates[Number(templates.value)].body);
+  dialog.querySelector('#insert-checklist').onclick = () => {
+    appendBody('- [ ] Виконай перший крок\n- [ ] Перевір результат\n- [ ] Зафіксуй завершення');
+  };
+
+  function appendBody(value) {
     const body = dialog.querySelector('[name=body]');
     const start = body.value.length;
-    const addition = (start ? '\n\n' : '') + '- [ ] Виконай перший крок\n- [ ] Перевір результат\n- [ ] Зафіксуй завершення';
+    const addition = (start ? '\n\n' : '') + value;
     if (start + addition.length > body.maxLength) {
-      notify('Скороти текст інструкції, щоб додати чекліст.');
+      errorBox(dialog.querySelector('.error'), new Error('Скороти текст інструкції, щоб додати шаблон.'));
       return;
     }
+    dialog.querySelector('.error').hidden = true;
     body.setRangeText(addition, start, start, 'start');
     body.focus();
-  });
+  }
   dialog.querySelector('[name=title]').focus();
 }
 
@@ -1172,20 +1238,96 @@ function archiveForm(article) {
     });
 }
 
-async function showVersions(articleId) {
+function changedLines(before, after) {
+  const oldLines = before.replaceAll('\r\n', '\n').split('\n');
+  const newLines = after.replaceAll('\r\n', '\n').split('\n');
+  let start = 0;
+  while (start < oldLines.length && start < newLines.length && oldLines[start] === newLines[start]) start++;
+  let oldEnd = oldLines.length, newEnd = newLines.length;
+  while (oldEnd > start && newEnd > start && oldLines[oldEnd - 1] === newLines[newEnd - 1]) {
+    oldEnd--;
+    newEnd--;
+  }
+  const removed = oldLines.slice(start, oldEnd);
+  const added = newLines.slice(start, newEnd);
+  const changed = [];
+  // Keep large comparisons responsive by showing the full changed block after trimming identical edges.
+  if ((removed.length + 1) * (added.length + 1) > 250000 || !removed.length || !added.length) {
+    return [...removed.map(line => ['removed', line]), ...added.map(line => ['added', line])];
+  }
+  const common = Array.from({length:removed.length + 1}, () => new Uint16Array(added.length + 1));
+  for (let i = removed.length - 1; i >= 0; i--) {
+    for (let j = added.length - 1; j >= 0; j--) {
+      common[i][j] = removed[i] === added[j] ? 1 + common[i + 1][j + 1] : Math.max(common[i + 1][j], common[i][j + 1]);
+    }
+  }
+  let i = 0, j = 0;
+  while (i < removed.length || j < added.length) {
+    if (i < removed.length && j < added.length && removed[i] === added[j]) {
+      i++;
+      j++;
+    } else if (j === added.length || (i < removed.length && common[i + 1][j] >= common[i][j + 1])) {
+      changed.push(['removed', removed[i++]]);
+    } else {
+      changed.push(['added', added[j++]]);
+    }
+  }
+  return changed;
+}
+
+async function showVersions(article, fromVersion) {
   openDialog('Історія версій', '<p class="muted" id="version-list">Завантаження…</p>');
   const loading = dialog.querySelector('#version-list');
   try {
-    const versions = await request('/articles/' + articleId + '/versions');
+    const versions = await request('/articles/' + article.id + '/versions');
     if (!loading.isConnected || !dialog.open) return;
-    loading.outerHTML = '<div>' + versions.map(version => '<details class="version"><summary>Версія ' +
+    const [current, ...previous] = versions;
+    if (!current) { loading.textContent = 'Історії версій поки немає.'; return; }
+    loading.outerHTML = '<section class="version-comparison" aria-labelledby="comparison-title">' +
+      '<h3 id="comparison-title">Порівняння з версією ' + current.version + '</h3>' +
+      (previous.length ? '<label class="field">Попередня версія<select id="compare-version">' +
+        previous.map(v => '<option value="' + v.version + '">' + v.version + ' · ' + formatDate(v.created_at) +
+          ' · ' + escapeText(v.name) + '</option>').join('') +
+        '</select></label><div id="version-diff" aria-live="polite"></div>' +
+        (canEdit() && !article.archived ? '<button class="button" id="restore-text" type="button">Відновити текст вибраної версії</button>' : '') :
+        '<p class="muted">Порівняння з’явиться після першого редагування.</p>') +
+      '</section><div>' + versions.map(version => '<details class="version"><summary>Версія ' +
       version.version + ' · ' + formatDate(version.created_at) + ' · ' + escapeText(version.name) + '</summary>' +
       '<div class="article-body"><strong>' + escapeText(version.title) + '</strong><p>' + escapeText(version.body) + '</p>' +
       '<p class="muted">' + escapeText(devices[version.device] || 'Загальна інструкція') +
       (version.model ? ' · Моделі — ' + escapeText(version.model) : '') +
       (version.symptoms ? '\nСимптоми — ' + escapeText(version.symptoms) : '') + '</p></div></details>').join('') + '</div>';
+    const select = dialog.querySelector('#compare-version');
+    if (!select) return;
+    const diff = dialog.querySelector('#version-diff');
+    const restore = dialog.querySelector('#restore-text');
+    if (previous.some(item => item.version === fromVersion)) select.value = String(fromVersion);
+
+    function compare() {
+      const older = previous.find(item => item.version === Number(select.value));
+      const lines = changedLines(older.body, current.body);
+      diff.innerHTML = (older.title === current.title ? '' : '<p class="version-title-change">Назва <del>' +
+        escapeText(older.title) + '</del> <ins>' + escapeText(current.title) + '</ins></p>') +
+        (lines.length ? '<ul class="diff-lines" aria-label="Зміни в тексті">' + lines.map(([kind, line]) =>
+          '<li class="diff-' + kind + '"><span class="visually-hidden">' + (kind === 'removed' ? 'Вилучено' : 'Додано') +
+          '</span><span aria-hidden="true">' + (kind === 'removed' ? '−' : '+') + '</span><span>' +
+          (escapeText(line) || '&nbsp;') + '</span></li>').join('') + '</ul>' : '<p class="muted">Текст інструкції в цих версіях однаковий.</p>');
+      if (restore) {
+        restore.disabled = !lines.length;
+        restore.onclick = () => modalForm('Відновити текст версії ' + older.version,
+          '<p>Текст стане версією ' + (current.version + 1) + '. Назва, категорія та інші поля збережуться. Чекліст нової версії почнеться заново.</p>',
+          'Відновити текст', async () => {
+            await request('/articles/' + article.id, 'PATCH', {version:current.version, restore_version:older.version});
+            closeDialog();
+            notify('Попередній текст збережено як нову версію');
+            await renderLocation();
+          });
+      }
+    }
+    select.onchange = compare;
+    compare();
   } catch (error) {
-    if (loading.isConnected) errorBox(loading, error);
+    if (loading.isConnected && dialog.open) errorBox(loading, error);
   }
 }
 
