@@ -5,7 +5,7 @@ from pathlib import Path
 from shutil import copy2
 
 from database import CATEGORIES, DEVICES, DEMO_ARTICLES, ROLES
-from diagnostics import DEVICE_TERMS, SYNONYMS, STOP_WORDS
+from diagnostics import DEVICE_TERMS, SEARCH_ALIASES, SYNONYMS, STOP_WORDS
 
 
 def build(destination):
@@ -31,7 +31,7 @@ def build(destination):
     data = dict(schema=1, users=users, articles=articles, reports=[],
                 versions={str(a['id']): [{**a, 'name': 'Редактор', 'created_at': a['updated_at']}] for a in articles})
     seed = dict(categories=CATEGORIES, devices=DEVICES, data=data, deviceTerms=DEVICE_TERMS,
-                synonyms=SYNONYMS, stopWords=sorted(STOP_WORDS))
+                synonyms=SYNONYMS, searchAliases=SEARCH_ALIASES, stopWords=sorted(STOP_WORDS))
     (destination / 'demo-data.js').write_text('globalThis.TechnoDemoSeed = ' +
                                             json.dumps(seed, ensure_ascii=False) + ';\n', encoding='utf-8', newline='\n')
     for name in ('app.js', 'style.css', 'demo-runtime.js', 'demo-data.js', 'brand.svg', 'brand.png'):

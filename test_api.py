@@ -73,6 +73,51 @@ class KnowledgeBaseApiTests(unittest.TestCase):
         self.csrf_tokens[cookie] = data['csrfToken']
         return cookie
 
+    def test_search_gaps_resolve_after_an_editor_publishes_matching_content(self):
+        reader, editor = self.login('reader'), self.login('editor')
+        path = '/api/search-gaps'
+
+        def search(q):
+            return self.http('GET', '/api/articles?' + urlencode({'q': q}), cookie=reader)[1]
+
+        self.assertEqual([item['id'] for item in search('вайфай')], [2])
+        self.assertEqual(self.http('GET', path, cookie=reader)[0], 403)
+        self.assertEqual(self.http('POST', path, {'query': 'вайфай'}, reader)[0], 409)
+        self.assertEqual(search('принтер смужить'), [])
+        for query in ('  ПРИНТЕР   смужить ', 'принтер смужить'):
+            self.assertEqual(self.http('POST', path, {'query': query}, reader)[0], 201)
+        gaps = self.http('GET', path, cookie=editor)[1]
+        self.assertEqual([(item['query'], item['count']) for item in gaps], [('принтер смужить', 2)])
+        self.assertEqual(set(gaps[0]), {'query', 'count', 'updated_at'})
+        status, created, _ = self.http('POST', '/api/articles', {
+            'title': 'Дефекти друку', 'body': '- [ ] Перевір пробний друк',
+            'device': 'printer', 'model': 'LaserJet M404', 'symptoms': 'Смуги на папері',
+        }, editor)
+        self.assertEqual(status, 201)
+        self.assertEqual([item['id'] for item in search('принтер смужить')], [created['id']])
+        self.assertEqual([item['id'] for item in search('laserjet m404')], [created['id']])
+        self.assertEqual(self.http('GET', path, cookie=editor)[1], [])
+
+    def test_restore_text_creates_a_new_revision_and_keeps_other_fields(self):
+        editor, reader = self.login('editor'), self.login('reader')
+        path = '/api/articles/4'
+        original = self.http('GET', path, cookie=reader)[1]
+        self.http('PATCH', path + '/bookmark', {'saved': True}, reader)
+        self.assertEqual(self.http('PATCH', path, {
+            **original, 'title': 'Нова назва', 'body': '- [ ] Нова дія',
+        }, editor)[0], 200)
+        restore = {'version': 2, 'restore_version': 1}
+        self.assertEqual(self.http('PATCH', path, restore, reader)[0], 403)
+        self.assertEqual(self.http('PATCH', path, {**restore, 'version': 1}, editor)[0], 409)
+        self.assertEqual(self.http('PATCH', path, {**restore, 'restore_version': True}, editor)[0], 400)
+        status, saved, _ = self.http('PATCH', path, {**restore, 'body': 'Інший текст'}, editor)
+        self.assertEqual((status, saved['version'], saved['title'], saved['body']),
+                         (200, 3, 'Нова назва', original['body']))
+        history = self.http('GET', path + '/versions', cookie=reader)[1]
+        self.assertEqual([item['version'] for item in history], [3, 2, 1])
+        self.assertEqual(history[1]['body'], '- [ ] Нова дія')
+        self.assertEqual(self.http('GET', '/api/bookmark-updates', cookie=reader)[1][0]['version'], 3)
+
     def test_login_logout_and_direct_document(self):
         status, page, _ = self.http('GET', '/instructions/1')
         self.assertEqual(status, 200)

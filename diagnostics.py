@@ -20,6 +20,25 @@ SYNONYMS = (
     ('інтернет', 'інтернету', 'internet'),
     ('доступ', 'доступу', 'доступі', 'access'),
 )
+SEARCH_TERMS = SYNONYMS + (
+    ('wi-fi', 'wifi', 'вайфай'),
+    ('смужить', 'смуги', 'смужки', 'полоси'),
+    ('принтер', 'printer'),
+    ('драйвер', 'driver'),
+    ('заявка', 'ticket'),
+)
+SEARCH_ALIASES = {term: group for group in SEARCH_TERMS for term in group}
+SEARCH_FIELDS = ('title', 'keywords', 'body', 'device', 'model', 'symptoms')
+
+
+def article_matches(article, terms):
+    if not terms:
+        return True
+    haystack = normalize(' '.join(article[field] for field in SEARCH_FIELDS))
+    return all(any(word in haystack for word in SEARCH_ALIASES.get(term, (term,)))
+               for term in terms)
+
+
 STOP_WORDS = {'не', 'ні', 'на', 'до', 'та', 'або', 'для', 'при', 'після', 'працює', 'працювати',
               'працюють', 'потрібно', 'немає', 'перестав', 'перестала', 'можу', 'чому', 'помилка', 'проблема'}
 

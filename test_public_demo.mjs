@@ -211,3 +211,45 @@ test('Expired reviews, priority and Excel-safe CSV', () => {
   assert.ok(csv.includes("'=1+1"));
   assert.ok(csv.includes('A;""B""'));
 });
+
+test('Search by model and synonym resolves the reported query', async () => {
+  const data = new Map(), reader = browser(data), editor = browser(data);
+  await login(reader, 'reader');
+  await login(editor, 'editor');
+  const articleIds = async q => Array.from(await reader('/articles?q=' + encodeURIComponent(q)), item => item.id);
+  assert.deepEqual(await articleIds('вайфай'), [2]);
+  await assert.rejects(reader('/search-gaps'), {status:403});
+  await assert.rejects(reader('/search-gaps', 'POST', {query:'wifi'}), {status:409});
+  for (const query of ['  ПРИНТЕР   смужить', 'принтер смужить']) {
+    await reader('/search-gaps', 'POST', {query});
+  }
+  assert.deepEqual(Array.from(await editor('/search-gaps'), item => [item.query, item.count]), [['принтер смужить', 2]]);
+  const saved = await editor('/articles', 'POST', {
+    title:'Дефекти друку', body:'- [ ] Перевір пробний друк',
+    device:'printer', model:'LaserJet M404', symptoms:'Смуги на папері',
+  });
+  assert.deepEqual(await articleIds('laserjet m404'), [saved.id]);
+  assert.deepEqual(await articleIds('принтер смужить'), [saved.id]);
+  assert.equal((await editor('/search-gaps')).length, 0);
+});
+
+test('Restoring a past text keeps the newer name and both history entries', async () => {
+  const request = browser(), path = '/articles/4';
+  await login(request, 'editor');
+  const original = await request(path);
+  await request(path, 'PATCH', {version:1, title:'Нова назва', body:'Нова дія'});
+  await assert.rejects(request(path, 'PATCH', {version:1, restore_version:1}), {status:409});
+  const restored = await request(path, 'PATCH', {version:2, restore_version:1, body:'Інший текст'});
+  assert.equal(restored.title, 'Нова назва');
+  assert.equal(restored.body, original.body);
+  const history = await request(path + '/versions');
+  assert.deepEqual(Array.from(history, item => item.version), [3, 2, 1]);
+  assert.equal(history[1].body, 'Нова дія');
+});
+
+test('Version comparison skips shared lines and reports removed and added text', () => {
+  const ui = catalogue();
+  const lines = ui.changedLines('A\r\nOld\r\nKeep\r\nTail', 'A\nNew\nKeep\nTail\nExtra');
+  assert.equal(JSON.stringify(lines), JSON.stringify([['removed','Old'],['added','New'],['added','Extra']]));
+  assert.equal(ui.changedLines('A\nB', 'A\nB').length, 0);
+});

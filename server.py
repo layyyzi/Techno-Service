@@ -17,7 +17,7 @@ from threading import Lock, Thread
 from urllib.parse import parse_qs, urlsplit
 
 from database import CATEGORIES, DEVICES, ROLES, connect, hash_password, initialize, log_event, save_version, verify_password
-from diagnostics import recommend
+from diagnostics import article_matches, normalize, recommend
 
 
 ROOT = Path(__file__).resolve().parent
@@ -356,6 +356,11 @@ class Handler(BaseHTTPRequestHandler):
                                  WHERE b.user_id = ? AND a.archived = 0 AND a.version > b.seen_version
                                  ORDER BY a.updated_at DESC, a.id DESC''', (user['id'],))
             return 200, [dict(row) for row in rows], None
+        if path == '/api/search-gaps':
+            if method == 'GET':
+                self.require_editor(can_edit)
+            if method in ('GET', 'POST'):
+                return self.search_gaps(db, method, data)
         if path == '/api/overview' and method == 'GET':
             self.require_editor(can_edit)
             rows = db.execute('''SELECT a.id, a.title, a.category, a.version, r.valid_until,
@@ -581,9 +586,36 @@ class Handler(BaseHTTPRequestHandler):
         return dict(row)
 
     @staticmethod
+    def search_gaps(db, method, data):
+        fields = 'title, keywords, body, device, model, symptoms'
+        articles = db.execute(f'SELECT {fields} FROM articles WHERE archived = 0').fetchall()
+        if method == 'POST':
+            query = ' '.join(normalize(required_text(data, 'query', 'Запит', 150)).split())
+            if not 3 <= len(query) <= 150:
+                raise ApiError(400, 'Введи від 3 до 150 символів.')
+            if any(article_matches(article, query.split()) for article in articles):
+                raise ApiError(409, 'За цим запитом уже є інструкції. Повтори пошук.')
+            db.execute('''INSERT INTO search_gaps (query) VALUES (?)
+                          ON CONFLICT (query) DO UPDATE SET
+                          count = CASE WHEN updated_at < datetime('now', '-90 days') THEN 1 ELSE count + 1 END,
+                          updated_at = CURRENT_TIMESTAMP''', (query,))
+            db.execute('''DELETE FROM search_gaps WHERE updated_at < datetime('now', '-90 days')
+                          OR query NOT IN (SELECT query FROM search_gaps ORDER BY updated_at DESC, rowid DESC LIMIT 200)''')
+            return 201, {'ok': True}, None
+        rows = db.execute('''SELECT query, count, updated_at FROM search_gaps
+                             WHERE updated_at >= datetime('now', '-90 days') ORDER BY count DESC, updated_at DESC, rowid DESC''')
+        result = []
+        for row in rows:
+            if not any(article_matches(article, row['query'].split()) for article in articles):
+                result.append(dict(row))
+                if len(result) == 10:
+                    break
+        return 200, result, None
+
+    @staticmethod
     def list_articles(db, query, archived, user_id):
         category = query.get('category', [''])[0]
-        terms = query.get('q', [''])[0].casefold().split()
+        terms = normalize(query.get('q', [''])[0]).split()
         only_saved = not archived and query.get('saved', ['0'])[0] == '1'
         rows = db.execute(f'''SELECT a.*, (b.article_id IS NOT NULL) AS saved, b.seen_version
                               FROM (SELECT {ARTICLE_FIELDS}) AS a
@@ -595,8 +627,7 @@ class Handler(BaseHTTPRequestHandler):
                           (user_id, int(archived), category, category, only_saved, only_saved, only_saved))
         result = []
         for row in rows:
-            haystack = ' '.join(row[key] for key in ('title', 'keywords', 'body')).casefold()
-            if all(term in haystack for term in terms):
+            if article_matches(row, terms):
                 article = dict(row)
                 article['saved'] = bool(article['saved'])
                 article['excerpt'] = ' '.join(article.pop('body').split())[:170]
@@ -688,6 +719,17 @@ class Handler(BaseHTTPRequestHandler):
                 raise ApiError(409, 'Спочатку поверни інструкцію з архіву.')
             if type(data.get('version')) is not int or data['version'] != article['version']:
                 raise ApiError(409, 'Інструкцію вже оновлено. Відкрий її знову перед редагуванням.')
+            if 'restore_version' in data:
+                revision = data['restore_version']
+                if type(revision) is not int or not 0 < revision < article['version']:
+                    raise ApiError(400, 'Обери попередню версію інструкції.')
+                snapshot = db.execute('SELECT body FROM versions WHERE article_id = ? AND version = ?',
+                                      (article_id, revision)).fetchone()
+                if snapshot is None:
+                    raise ApiError(404, 'Версію інструкції не знайдено.')
+                if snapshot['body'] == article['body']:
+                    raise ApiError(409, 'У цій версії текст такий самий.')
+                data = {**article, 'body': snapshot['body']}
             fields = self.article_fields(data, article)
             db.execute('''UPDATE articles SET title = ?, category = ?, keywords = ?, body = ?, device = ?, model = ?, symptoms = ?,
                           version = version + 1, updated_at = CURRENT_TIMESTAMP WHERE id = ?''',

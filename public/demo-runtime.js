@@ -190,6 +190,35 @@
     save(state);
     return {id:item.id};
   }
+  function articleMatches(article, terms) {
+    if (!terms.length) return true;
+    const haystack = fold([article.title, article.keywords, article.body, article.device, article.model, article.symptoms].join(' '));
+    return terms.every(term => {
+      const alternatives = Object.hasOwn(seed.searchAliases, term) ? seed.searchAliases[term] : [term];
+      return alternatives.some(word => haystack.includes(word));
+    });
+  }
+
+  function searchGaps(state, user, method, data) {
+    const entries = state.searchGaps ??= [];
+    const unresolved = query => !state.articles.some(article =>
+      !article.archived && articleMatches(article, query.split(' ')));
+    const cutoff = new Date(Date.now() - 90 * 86400000).toISOString().slice(0, 19).replace('T', ' ');
+    if (method === 'GET') {
+      requireEditor(user);
+      return entries.filter(item => item.updated_at >= cutoff && unresolved(item.query))
+        .sort((a, b) => b.count - a.count || b.updated_at.localeCompare(a.updated_at)).slice(0, 10);
+    }
+    const query = fold(text(data, 'query', 150)).split(/\s+/).filter(Boolean).join(' ');
+    if (query.length < 3 || query.length > 150) fail(400, 'Введи від 3 до 150 символів.');
+    if (!unresolved(query)) fail(409, 'За цим запитом уже є інструкції. Повтори пошук.');
+    const previous = entries.find(item => item.query === query && item.updated_at >= cutoff);
+    state.searchGaps = [{query, count:(previous?.count || 0) + 1, updated_at:now()},
+      ...entries.filter(item => item.query !== query && item.updated_at >= cutoff)].slice(0, 200);
+    save(state);
+    return {ok:true};
+  }
+
   function reviewInfo(state, article) {
     return state.reviews?.[article.id + ':' + article.version] || {reviewer:null, valid_until:null};
   }
@@ -214,6 +243,7 @@
         .filter(a => a.version > a.seen_version)
         .sort((a,b) => b.updated_at.localeCompare(a.updated_at) || b.id - a.id);
     }
+    if (route === '/search-gaps' && ['GET', 'POST'].includes(method)) return searchGaps(state, user, method, data);
     if (route === '/overview' && method === 'GET') {
       requireEditor(user);
       const reports = new Map();
@@ -236,7 +266,7 @@
       const onlySaved = !archived && url.searchParams.get('saved') === '1';
       const terms = fold(url.searchParams.get('q') || '').split(/\s+/).filter(Boolean);
       return state.articles.filter(article => Boolean(article.archived) === archived && (!category || article.category === category))
-        .filter(article => terms.every(term => fold([article.title, article.keywords, article.body].join(' ')).includes(term)))
+        .filter(article => articleMatches(article, terms))
         .filter(article => !onlySaved || Object.hasOwn(bookmarks, article.id))
         .sort((a, b) => onlySaved ? bookmarks[b.id] - bookmarks[a.id] || b.id - a.id :
           b.updated_at.localeCompare(a.updated_at) || b.id - a.id)
@@ -312,6 +342,16 @@
       if (!action && method === 'PATCH') {
         requireEditor(user);
         if (article.archived || article.version !== data.version) fail(409, 'Відкрий актуальну інструкцію перед редагуванням.');
+        if (Object.hasOwn(data, 'restore_version')) {
+          const revision = data.restore_version;
+          if (!Number.isInteger(revision) || revision < 1 || revision >= article.version) {
+            fail(400, 'Обери попередню версію інструкції.');
+          }
+          const snapshot = state.versions[article.id]?.find(item => item.version === revision);
+          if (!snapshot) fail(404, 'Версію інструкції не знайдено.');
+          if (snapshot.body === article.body) fail(409, 'У цій версії текст такий самий.');
+          data = {...article, body:snapshot.body};
+        }
         Object.assign(article, fields(data, article), {version:article.version + 1, updated_at:now()});
         version(state, article, user);
         result = article;

@@ -70,6 +70,10 @@ CREATE TABLE IF NOT EXISTS article_reviews (
     PRIMARY KEY (article_id, version),
     FOREIGN KEY (article_id, version) REFERENCES versions(article_id, version) ON DELETE CASCADE
 );
+CREATE TABLE IF NOT EXISTS search_gaps (
+    query TEXT PRIMARY KEY, count INTEGER NOT NULL DEFAULT 1,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
 CREATE TABLE IF NOT EXISTS article_votes (
     article_id INTEGER NOT NULL, version INTEGER NOT NULL,
     user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
