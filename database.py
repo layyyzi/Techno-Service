@@ -61,7 +61,21 @@ CREATE TABLE IF NOT EXISTS bookmarks (
     user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     article_id INTEGER NOT NULL REFERENCES articles(id) ON DELETE CASCADE,
     saved_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    seen_version INTEGER NOT NULL DEFAULT 1,
     PRIMARY KEY (user_id, article_id)
+);
+CREATE TABLE IF NOT EXISTS article_reviews (
+    article_id INTEGER NOT NULL, version INTEGER NOT NULL,
+    reviewer_id INTEGER NOT NULL REFERENCES users(id), valid_until TEXT NOT NULL,
+    PRIMARY KEY (article_id, version),
+    FOREIGN KEY (article_id, version) REFERENCES versions(article_id, version) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS article_votes (
+    article_id INTEGER NOT NULL, version INTEGER NOT NULL,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    helpful INTEGER NOT NULL CHECK (helpful IN (0, 1)),
+    PRIMARY KEY (article_id, version, user_id),
+    FOREIGN KEY (article_id, version) REFERENCES versions(article_id, version) ON DELETE CASCADE
 );
 CREATE TABLE IF NOT EXISTS checklist_progress (
     user_id INTEGER NOT NULL REFERENCES users(id),
@@ -159,6 +173,9 @@ def initialize(path, production=False, admin_email='', admin_password=''):
             for field in ('device', 'model', 'symptoms'):
                 if field not in columns:
                     db.execute(f"ALTER TABLE {table} ADD COLUMN {field} TEXT NOT NULL DEFAULT ''")
+        if 'seen_version' not in {row['name'] for row in db.execute('PRAGMA table_info(bookmarks)')}:
+            db.execute('ALTER TABLE bookmarks ADD COLUMN seen_version INTEGER NOT NULL DEFAULT 1')
+            db.execute('UPDATE bookmarks SET seen_version = (SELECT version FROM articles WHERE id = bookmarks.article_id)')
         existing = db.execute('SELECT email, role FROM users').fetchall()
         if production:
             if existing:

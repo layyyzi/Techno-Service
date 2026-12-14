@@ -29,7 +29,10 @@ STATIC = {'/': ('index.html', 'text/html'), '/app.js': ('app.js', 'text/javascri
           '/ridge.svg': ('ridge.svg', 'image/svg+xml'),
           '/style.css': ('style.css', 'text/css'), '/brand.png': ('brand.png', 'image/png')}
 ARTICLE_FIELDS = '''a.id, a.title, a.category, a.keywords, a.body, a.device, a.model, a.symptoms, a.version, a.archived,
-                    a.updated_at, u.name AS author FROM articles a JOIN users u ON u.id = a.author_id'''
+                    a.updated_at, u.name AS author, r.valid_until, reviewer.name AS reviewer
+                    FROM articles a JOIN users u ON u.id = a.author_id
+                    LEFT JOIN article_reviews r ON r.article_id = a.id AND r.version = a.version
+                    LEFT JOIN users reviewer ON reviewer.id = r.reviewer_id'''
 
 
 class ApiError(Exception):
@@ -347,6 +350,24 @@ class Handler(BaseHTTPRequestHandler):
         if path == '/api/session' and method == 'GET':
             return 200, {'user': dict(user), 'categories': self.categories, 'devices': DEVICES,
                          'csrfToken': csrf_token(session)}, None
+        if path == '/api/bookmark-updates' and method == 'GET':
+            rows = db.execute('''SELECT a.id, a.title, a.version, a.updated_at, b.seen_version FROM bookmarks b
+                                 JOIN articles a ON a.id = b.article_id
+                                 WHERE b.user_id = ? AND a.archived = 0 AND a.version > b.seen_version
+                                 ORDER BY a.updated_at DESC, a.id DESC''', (user['id'],))
+            return 200, [dict(row) for row in rows], None
+        if path == '/api/overview' and method == 'GET':
+            self.require_editor(can_edit)
+            rows = db.execute('''SELECT a.id, a.title, a.category, a.version, r.valid_until,
+                                    COUNT(v.user_id) AS votes, COALESCE(SUM(v.helpful), 0) AS helpful,
+                                    COALESCE(p.open_reports, 0) AS open_reports
+                                 FROM articles a
+                                 LEFT JOIN article_reviews r ON r.article_id = a.id AND r.version = a.version
+                                 LEFT JOIN article_votes v ON v.article_id = a.id AND v.version = a.version
+                                 LEFT JOIN (SELECT article_id, COUNT(*) AS open_reports FROM reports
+                                            WHERE resolved = 0 GROUP BY article_id) p ON p.article_id = a.id
+                                 WHERE a.archived = 0 GROUP BY a.id ORDER BY a.updated_at, a.id''')
+            return 200, [dict(row) for row in rows], None
         if path == '/api/diagnose' and method == 'POST':
             device = data.get('device')
             if not isinstance(device, str) or device not in DEVICES:
@@ -383,7 +404,7 @@ class Handler(BaseHTTPRequestHandler):
                 save_version(db, row.lastrowid, user['id'])
                 return 201, self.get_article(db, row.lastrowid, can_edit), None
 
-        article_route = re.fullmatch(r'/api/articles/(\d{1,15})(?:/(versions|archive|reports|checklist|bookmark))?', path)
+        article_route = re.fullmatch(r'/api/articles/(\d{1,15})(?:/(versions|archive|reports|checklist|bookmark|seen|vote|review))?', path)
         if article_route:
             article_id, action = article_route.groups()
             article_id = int(article_id)
@@ -564,7 +585,7 @@ class Handler(BaseHTTPRequestHandler):
         category = query.get('category', [''])[0]
         terms = query.get('q', [''])[0].casefold().split()
         only_saved = not archived and query.get('saved', ['0'])[0] == '1'
-        rows = db.execute(f'''SELECT a.*, (b.article_id IS NOT NULL) AS saved
+        rows = db.execute(f'''SELECT a.*, (b.article_id IS NOT NULL) AS saved, b.seen_version
                               FROM (SELECT {ARTICLE_FIELDS}) AS a
                               LEFT JOIN bookmarks b ON b.article_id = a.id AND b.user_id = ?
                               WHERE a.archived = ? AND (? = '' OR a.category = ?)
@@ -603,9 +624,37 @@ class Handler(BaseHTTPRequestHandler):
     def article_action(self, db, article_id, action, article, user, can_edit, data):
         method = self.command
         if action is None and method == 'GET':
-            saved = db.execute('SELECT 1 FROM bookmarks WHERE user_id = ? AND article_id = ?',
-                               (user['id'], article_id)).fetchone() is not None
-            return 200, {**article, 'checklist': article_checklist(db, article, user['id']), 'saved': saved}, None
+            key = (user['id'], article_id)
+            bookmark = db.execute('SELECT seen_version FROM bookmarks WHERE user_id = ? AND article_id = ?', key).fetchone()
+            vote = db.execute('SELECT helpful FROM article_votes WHERE user_id = ? AND article_id = ? AND version = ?',
+                              (*key, article['version'])).fetchone()
+            return 200, {**article, 'checklist': article_checklist(db, article, user['id']),
+                         'saved': bookmark is not None, 'seen_version': bookmark[0] if bookmark else None,
+                         'helpful': bool(vote[0]) if vote else None}, None
+        if action in ('seen', 'vote', 'review') and method == 'PATCH':
+            if action == 'review':
+                self.require_editor(can_edit)
+            if article['archived'] or type(data.get('version')) is not int or data['version'] != article['version']:
+                raise ApiError(409, 'Інструкцію змінено або архівовано. Відкрий її знову.')
+            key = (article_id, article['version'], user['id'])
+            if action == 'seen':
+                db.execute('UPDATE bookmarks SET seen_version = ? WHERE user_id = ? AND article_id = ?',
+                           (article['version'], user['id'], article_id))
+            elif action == 'vote':
+                if type(data.get('helpful')) is not bool:
+                    raise ApiError(400, 'Вибери відповідь «Так» або «Ні».')
+                db.execute('''INSERT INTO article_votes (article_id, version, user_id, helpful) VALUES (?, ?, ?, ?)
+                              ON CONFLICT (article_id, version, user_id) DO UPDATE SET helpful = excluded.helpful''',
+                           (*key, data['helpful']))
+            else:
+                days = data.get('days')
+                if type(days) is not int or days not in (30, 90, 180):
+                    raise ApiError(400, 'Обери термін перевірки.')
+                db.execute('''INSERT INTO article_reviews (article_id, version, reviewer_id, valid_until)
+                              VALUES (?, ?, ?, datetime('now', ?)) ON CONFLICT (article_id, version)
+                              DO UPDATE SET reviewer_id = excluded.reviewer_id, valid_until = excluded.valid_until''',
+                           (*key, f'+{days} days'))
+            return 200, {'ok': True}, None
         if action == 'bookmark' and method == 'PATCH':
             if article['archived']:
                 raise ApiError(409, 'Архівовану інструкцію не можна змінювати в закладках.')
@@ -614,8 +663,8 @@ class Handler(BaseHTTPRequestHandler):
                 raise ApiError(400, 'Вкажи стан закладки.')
             key = (user['id'], article_id)
             if saved:
-                db.execute('''INSERT INTO bookmarks (user_id, article_id) VALUES (?, ?)
-                              ON CONFLICT (user_id, article_id) DO NOTHING''', key)
+                db.execute('''INSERT INTO bookmarks (user_id, article_id, seen_version) VALUES (?, ?, ?)
+                              ON CONFLICT (user_id, article_id) DO NOTHING''', (*key, article['version']))
             else:
                 db.execute('DELETE FROM bookmarks WHERE user_id = ? AND article_id = ?', key)
             return 200, {'saved': saved}, None

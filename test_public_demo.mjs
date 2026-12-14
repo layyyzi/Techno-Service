@@ -169,3 +169,45 @@ test('Recent results respect access, search, revision changes and Ukrainian sort
   assert.equal(ui.orderArticles(articles, [], 'default').length, 0);
   assert.equal(ui.orderArticles(articles, null, 'title')[0].id, 3);
 });
+
+test('Reviews, votes and alerts follow revisions and account permissions', async () => {
+  const storage = new Map(), reader = browser(storage), editor = browser(storage);
+  await login(reader, 'reader');
+  await login(editor, 'editor');
+  const path = '/articles/1';
+  const overview = async () => (await editor('/overview')).find(a => a.id === 1);
+  await assert.rejects(reader('/overview'), {status:403});
+  await assert.rejects(reader(path + '/review','PATCH',{version:1,days:90}), {status:403});
+  await assert.rejects(editor(path + '/review','PATCH',{version:1,days:91}), {status:400});
+  await editor(path + '/review','PATCH',{version:1,days:90});
+  assert.ok((await overview()).valid_until);
+  await reader(path + '/bookmark','PATCH',{saved:true});
+  await reader(path + '/vote','PATCH',{version:1,helpful:true});
+  await reader(path + '/vote','PATCH',{version:1,helpful:false});
+  assert.equal((await overview()).votes,1);
+  assert.equal((await overview()).helpful,0);
+  assert.equal((await editor(path)).helpful,null);
+  await editor(path,'PATCH',{version:1,title:'Виправлення'});
+  assert.equal((await overview()).votes,0);
+  assert.equal((await overview()).valid_until,null);
+  assert.equal((await reader('/bookmark-updates'))[0].version,2);
+  assert.equal((await editor('/bookmark-updates')).length,0);
+  await assert.rejects(reader(path + '/seen','PATCH',{version:1}),{status:409});
+  await editor(path + '/archive','PATCH',{archived:true});
+  assert.equal((await reader('/bookmark-updates')).length,0);
+  await editor(path + '/archive','PATCH',{archived:false});
+  await reader(path + '/seen','PATCH',{version:2});
+  assert.equal((await reader('/bookmark-updates')).length,0);
+});
+
+test('Expired reviews, priority and Excel-safe CSV', () => {
+  const ui = catalogue();
+  const item = {title:'=1+1', category:'A;"B"', version:1, votes:2, helpful:1, open_reports:0, valid_until:'2000-01-01 00:00:00'};
+  assert.equal(ui.reviewState(item),'expired');
+  assert.ok(ui.reviewPriority({...item,open_reports:1}) < ui.reviewPriority(item));
+  assert.ok(ui.reviewPriority(item) < ui.reviewPriority({...item,helpful:2}));
+  const csv = ui.overviewCsv([item]);
+  assert.ok(csv.startsWith('\uFEFF'));
+  assert.ok(csv.includes("'=1+1"));
+  assert.ok(csv.includes('A;""B""'));
+});

@@ -37,6 +37,13 @@
       const parsed = JSON.parse(saved);
       if (parsed.schema !== 1) fail(409, 'Версія даних у браузері не підтримується.');
       parsed.learningRoutes ??= clone(seed.data.learningRoutes || []);
+      if (!parsed.seenVersions) {
+        parsed.seenVersions = {};
+        const versions = new Map(parsed.articles.map(a => [a.id, a.version]));
+        for (const [uid, saved] of Object.entries(parsed.bookmarks || {})) {
+          for (const id of Object.keys(saved)) parsed.seenVersions[uid + ':' + id] = versions.get(Number(id));
+        }
+      }
       return parsed;
     } catch (error) {
       if (error.status) throw error;
@@ -183,6 +190,10 @@
     save(state);
     return {id:item.id};
   }
+  function reviewInfo(state, article) {
+    return state.reviews?.[article.id + ':' + article.version] || {reviewer:null, valid_until:null};
+  }
+
   async function request(path, method = 'GET', data = {}) {
     const url = new URL(path, 'https://demo.invalid');
     const route = url.pathname;
@@ -197,6 +208,23 @@
     if (!user) fail(401, 'Увійди, щоб отримати доступ.');
     if (route === '/session' && method === 'GET') return {user:clone(user), categories:seed.categories, devices:seed.devices};
     if (route === '/logout' && method === 'POST') {sessionStorage.removeItem(sessionKey); return {ok:true};}
+    if (route === '/bookmark-updates' && method === 'GET') {
+      return state.articles.filter(a => !a.archived && Object.hasOwn(state.bookmarks?.[user.id] || {}, a.id))
+        .map(({id,title,version,updated_at}) => ({id,title,version,updated_at,seen_version:state.seenVersions[user.id + ':' + id]}))
+        .filter(a => a.version > a.seen_version)
+        .sort((a,b) => b.updated_at.localeCompare(a.updated_at) || b.id - a.id);
+    }
+    if (route === '/overview' && method === 'GET') {
+      requireEditor(user);
+      const reports = new Map();
+      for (const r of state.reports) if (!r.resolved) reports.set(r.article_id, (reports.get(r.article_id) || 0) + 1);
+      return state.articles.filter(a => !a.archived).sort((a,b) => a.updated_at.localeCompare(b.updated_at) || a.id - b.id)
+        .map(({id, title, category, version}) => {
+          const votes = Object.values(state.votes?.[id + ':' + version] || {});
+          return {id, title, category, version, valid_until:reviewInfo(state, {id,version}).valid_until,
+            votes:votes.length, helpful:votes.filter(Boolean).length, open_reports:reports.get(id) || 0};
+        });
+    }
     if (route === '/diagnose' && method === 'POST') return {matches:recommendations(state, data)};
     if (/^\/learning-routes(?:\/|$)/.test(route)) return handleLearningRoute(state, user, route, method, data);
     if (route === '/checklists/in-progress' && method === 'GET') return clone(inProgress(state, user));
@@ -212,7 +240,7 @@
         .filter(article => !onlySaved || Object.hasOwn(bookmarks, article.id))
         .sort((a, b) => onlySaved ? bookmarks[b.id] - bookmarks[a.id] || b.id - a.id :
           b.updated_at.localeCompare(a.updated_at) || b.id - a.id)
-        .map(({body, ...article}) => ({...article, saved:Object.hasOwn(bookmarks, article.id), excerpt:body.replace(/\s+/g, ' ').slice(0, 170)}));
+        .map(({body, ...article}) => ({...article, ...reviewInfo(state, article), seen_version:state.seenVersions?.[user.id + ':' + article.id] ?? null, saved:Object.hasOwn(bookmarks, article.id), excerpt:body.replace(/\s+/g, ' ').slice(0, 170)}));
     }
     let result;
     if (route === '/articles' && method === 'POST') {
@@ -223,19 +251,46 @@
       version(state, article, user);
       result = article;
     }
-    const articleRoute = /^\/articles\/(\d+)(?:\/(versions|archive|reports|checklist|bookmark))?$/.exec(route);
+    const articleRoute = /^\/articles\/(\d+)(?:\/(versions|archive|reports|checklist|bookmark|seen|vote|review))?$/.exec(route);
     if (articleRoute) {
       const article = articleById(state, articleRoute[1], user);
       const action = articleRoute[2];
-      if (!action && method === 'GET') return clone({...article, checklist:checklist(state, article, user),
+      const revision = article.id + ':' + article.version;
+      const savedKey = user.id + ':' + article.id;
+      if (!action && method === 'GET') return clone({...article, ...reviewInfo(state, article),
+        seen_version:state.seenVersions?.[savedKey] ?? null, helpful:state.votes?.[revision]?.[user.id] ?? null,
+        checklist:checklist(state, article, user),
         saved:Object.hasOwn(state.bookmarks?.[user.id] || {}, article.id)});
+      if (['seen','vote','review'].includes(action) && method === 'PATCH') {
+        if (action === 'review') requireEditor(user);
+        if (article.archived || data.version !== article.version) fail(409, 'Інструкцію змінено або архівовано. Відкрий її знову.');
+        if (action === 'seen') {
+          if (Object.hasOwn(state.bookmarks?.[user.id] || {}, article.id)) state.seenVersions[savedKey] = article.version;
+        } else if (action === 'vote') {
+          if (typeof data.helpful !== 'boolean') fail(400, 'Вибери відповідь «Так» або «Ні».');
+          state.votes ??= {};
+          (state.votes[revision] ??= {})[user.id] = data.helpful;
+        } else {
+          if (![30,90,180].includes(data.days)) fail(400, 'Обери термін перевірки.');
+          state.reviews ??= {};
+          const expiry = new Date(Date.now() + data.days * 86400000).toISOString().slice(0,19).replace('T',' ');
+          state.reviews[revision] = {reviewer:user.name, valid_until:expiry};
+        }
+        result = {ok:true};
+      }
       if (action === 'bookmark' && method === 'PATCH') {
         if (article.archived) fail(409, 'Архівовану інструкцію не можна змінювати в закладках.');
         if (typeof data.saved !== 'boolean') fail(400, 'Вкажи стан закладки.');
         state.bookmarks ??= {};
         const bookmarks = state.bookmarks[user.id] ??= {};
-        if (data.saved) bookmarks[article.id] ??= Date.now();
-        else delete bookmarks[article.id];
+        state.seenVersions ??= {};
+        if (data.saved) {
+          bookmarks[article.id] ??= Date.now();
+          state.seenVersions[savedKey] ??= article.version;
+        } else {
+          delete bookmarks[article.id];
+          delete state.seenVersions[savedKey];
+        }
         result = {saved:data.saved};
       }
       if (action === 'checklist' && method === 'PATCH') {

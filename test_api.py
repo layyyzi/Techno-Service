@@ -207,6 +207,59 @@ class KnowledgeBaseApiTests(unittest.TestCase):
         hidden = self.http('GET', path, cookie=reader)[1][0]['steps'][0]
         self.assertEqual((hidden['available'], hidden['title']), (False, ''))
 
+    def test_feedback_review_and_updates_follow_the_current_revision(self):
+        reader = self.login('reader')
+        editor = self.login('editor')
+        admin = self.login('admin')
+        path = '/api/articles/1'
+
+        def patch(action, data, cookie=reader):
+            return self.http('PATCH', path + action, data, cookie)[0]
+
+        def overview():
+            rows = self.http('GET', '/api/overview', cookie=admin)[1]
+            return next(item for item in rows if item['id'] == 1)
+
+        self.assertEqual(self.http('GET', '/api/overview', cookie=reader)[0], 403)
+        self.assertEqual(self.http('GET', '/api/bookmark-updates')[0], 401)
+        self.assertEqual(patch('/review', {'version': 1, 'days': 30}), 403)
+        self.assertEqual(patch('/review', {'version': 1, 'days': 31}, editor), 400)
+        self.assertEqual(patch('/review', {'version': 1, 'days': 30}, editor), 200)
+        self.assertTrue(overview()['valid_until'])
+        self.assertEqual(patch('/vote', {'version': 1, 'helpful': 1}), 400)
+        for answer in (False, True):
+            self.assertEqual(patch('/vote', {'version': 1, 'helpful': answer}), 200)
+        self.assertEqual(patch('/vote', {'version': 1, 'helpful': False}, editor), 200)
+        self.assertEqual(self.http('POST', path + '/reports', {'message': 'Перевірити'}, reader)[0], 201)
+        self.assertEqual((overview()['votes'], overview()['helpful'], overview()['open_reports']), (2, 1, 1))
+        self.assertIs(self.http('GET', path, cookie=reader)[1]['helpful'], True)
+        self.assertIsNone(self.http('GET', path, cookie=admin)[1]['helpful'])
+        self.assertEqual(patch('/bookmark', {'saved': True}), 200)
+        self.assertEqual(patch('', {'version': 1, 'title': 'Перевірка', 'body': 'Крок'}, editor), 200)
+        self.assertEqual((overview()['votes'], overview()['valid_until']), (0, None))
+        self.assertEqual(overview()['open_reports'], 1)
+        for action in ('vote', 'review', 'seen'):
+            self.assertEqual(patch('/' + action, {'version': 1}, editor), 409)
+        updates = '/api/bookmark-updates'
+        self.assertEqual(self.http('GET', updates, cookie=editor)[1], [])
+        self.assertEqual(self.http('GET', updates, cookie=reader)[1][0]['seen_version'], 1)
+        self.assertEqual(patch('/archive', {'archived': True}, editor), 200)
+        self.assertEqual(self.http('GET', updates, cookie=reader)[1], [])
+        self.assertEqual(patch('/archive', {'archived': False}, editor), 200)
+        self.assertEqual(patch('/seen', {'version': 2}), 200)
+        self.assertEqual(self.http('GET', updates, cookie=reader)[1], [])
+
+    def test_upgrade_preserves_bookmarks_without_false_alerts(self):
+        with connect(self.path) as db:
+            db.execute('DROP TABLE bookmarks')
+            db.execute('CREATE TABLE bookmarks(user_id INTEGER, article_id INTEGER, saved_at TEXT, PRIMARY KEY(user_id, article_id))')
+            db.execute("INSERT INTO bookmarks VALUES (1, 1, '2026-01-01')")
+            db.execute('UPDATE articles SET version = 3 WHERE id = 1')
+        initialize(self.path)
+        initialize(self.path)
+        with connect(self.path) as db:
+            self.assertEqual(tuple(db.execute('SELECT * FROM bookmarks').fetchone()), (1, 1, '2026-01-01', 3))
+
     def test_bookmarks_are_private_persistent_and_hide_archived_articles(self):
         reader = self.login('reader')
         editor = self.login('editor')
