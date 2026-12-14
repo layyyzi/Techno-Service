@@ -1,4 +1,9 @@
 const icons = {
+  bell: '<path d="M18 9a6 6 0 0 0-12 0c0 6-2.5 6-2.5 8h17C20.5 15 18 15 18 9ZM10 20a2.5 2.5 0 0 0 4 0"/>',
+  check: '<circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/>',
+  chart: '<path d="M4 3v17h17M9 15v-4m5 4V5m5 10V8"/>',
+  download: '<path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/>',
+  layers: '<path d="m12 3 10 5-10 5L2 8Zm-10 9 10 5 10-5M2 16l10 5 10-5"/>',
   grid: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
   list: '<path d="M8 5h13M8 12h13M8 19h13M3 5h1M3 12h1M3 19h1"/>',
   pulse: '<path d="M2 12h5l3-9 4 18 3-9h5"/>',
@@ -217,21 +222,208 @@ function navButton(target, label, symbol) {
   return '<button class="nav-button" data-page="' + target + '"' + (active ? ' aria-current="page"' : '') + '>' + icon(symbol) + label + '</button>';
 }
 
+let updatesRequest = 0;
+async function refreshUpdates(show = false) {
+  const button = app.querySelector('#updates');
+  if (!button || !currentUser) return;
+  const token = ++updatesRequest;
+  try {
+    const items = await request('/bookmark-updates');
+    if (!button.isConnected || token !== updatesRequest) return;
+    const badge = button.querySelector('span');
+    badge.hidden = !items.length;
+    badge.textContent = items.length > 99 ? '99+' : items.length;
+    button.setAttribute('aria-label', 'Оновлення збережених інструкцій, ' + items.length);
+    if (!show || dialog.open) return;
+    openDialog('Оновлення збережених', items.length ?
+      '<p class="muted">Відкрий інструкцію, щоб позначити оновлення переглянутим.</p><div class="updates-list">' +
+      items.map(item => '<a href="' + articleHref(item.id) + '"><span class="stack"><strong>' + escapeText(item.title) +
+        '</strong><small>Версія ' + item.seen_version + ' → ' + item.version + ' · ' + formatDate(item.updated_at) +
+        '</small></span>' + icon('arrow') + '</a>').join('') + '</div>' :
+      '<p class="muted">Нових версій немає. Збережи інструкцію в закладках, щоб стежити за її змінами.</p>');
+    dialog.querySelectorAll('.updates-list a').forEach(link => link.addEventListener('click', event => {
+      if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      closeDialog();
+      search = category = sortOrder = '';
+      go(publicDemo ? link.hash.slice(1) : link.pathname, {fromSaved:true});
+    }));
+  } catch (error) {
+    if (show && button.isConnected) notify(error.message);
+  }
+}
+
+function reviewState(item) {
+  if (!item.valid_until) return 'pending';
+  return Date.parse(item.valid_until.replace(' ', 'T') + 'Z') > Date.now() ? 'valid' : 'expired';
+}
+
+function reviewLabel(item) {
+  const status = reviewState(item);
+  const label = status === 'valid' ? 'Перевірено до ' + formatDate(item.valid_until) :
+    status === 'expired' ? 'Час перевірити повторно' : 'Версію ще не перевірено';
+  return '<span class="review-status ' + status + '">' + icon(status === 'valid' ? 'check' : 'history') +
+    escapeText(label) + '</span>';
+}
+
+function reviewForm(article) {
+  modalForm('Підтвердити актуальність', '<p>Перевір, що кроки у версії ' + article.version +
+    ' відповідають робочому процесу. Після редагування потрібна нова перевірка.</p>' +
+    '<label class="field">Наступна перевірка<select name="days"><option value="30">Через 30 днів</option>' +
+    '<option value="90" selected>Через 90 днів</option><option value="180">Через 180 днів</option></select></label>',
+    'Підтвердити', async data => {
+      await request('/articles/' + article.id + '/review', 'PATCH', {version:article.version, days:Number(data.days)});
+      closeDialog();
+      notify('Актуальність версії підтверджено');
+      await renderLocation();
+    });
+}
+
+function feedbackPanel(article) {
+  return '<section class="feedback"><strong>Інструкція допомогла?</strong><div class="row">' +
+    [true, false].map(helpful => '<button type="button" class="button compact" data-vote="' + helpful +
+      '" aria-pressed="' + (article.helpful === helpful) + '">' + (helpful ? 'Так' : 'Ні') + '</button>').join('') +
+    '</div><button class="button subtle compact" id="explain" ' + (article.helpful === false ? '' : 'hidden') +
+    '>Описати проблему</button></section>';
+}
+
+function bindFeedback(content, article) {
+  content.querySelector('#review')?.addEventListener('click', () => reviewForm(article));
+  content.querySelector('#explain')?.addEventListener('click', () => reportForm(article));
+  const votes = content.querySelectorAll('[data-vote]');
+  for (const button of votes) button.addEventListener('click', async () => {
+    const helpful = button.dataset.vote === 'true';
+    votes.forEach(item => item.disabled = true);
+    try {
+      await request('/articles/' + article.id + '/vote', 'PATCH', {version:article.version, helpful});
+      if (!content.isConnected) return;
+      votes.forEach(item => item.setAttribute('aria-pressed', String(item === button)));
+      content.querySelector('#explain').hidden = helpful;
+      notify('Оцінку збережено для версії ' + article.version);
+    } catch (error) {
+      if (content.isConnected) notify(error.message);
+    } finally {
+      votes.forEach(item => item.disabled = false);
+    }
+  });
+}
+
+function reviewPriority(item) {
+  if (item.open_reports) return 0;
+  if (item.votes > item.helpful) return 1;
+  return {expired:2, pending:3, valid:4}[reviewState(item)];
+}
+
+function overviewCsv(items) {
+  const quote = value => {
+    let text = String(value ?? '');
+    if (/^\s*[=+@-]/.test(text)) text = "'" + text;
+    return '"' + text.replaceAll('"', '""') + '"';
+  };
+  const status = {pending:'Без перевірки', expired:'Перевірити повторно', valid:'Перевірено'};
+  const rows = [['Інструкція', 'Категорія', 'Версія', 'Стан', 'Перевірено до (UTC)', 'Допомогла', 'Не допомогла', 'Відкриті неточності'],
+    ...items.map(a => [a.title, a.category, a.version, status[reviewState(a)], a.valid_until,
+      a.helpful, a.votes - a.helpful, a.open_reports])];
+  return '\uFEFF' + rows.map(row => row.map(quote).join(';')).join('\r\n');
+}
+
+async function renderOverview(id) {
+  page = 'overview';
+  renderShell('Огляд бази', '<header class="section-head"><h1 class="section-title">Огляд бази знань</h1>' +
+    '<p class="muted">Активні інструкції та відгуки про поточні версії.</p></header>' +
+    '<div id="overview"><p class="muted">Завантаження показників…</p></div>');
+  const root = app.querySelector('#overview');
+  try {
+    const items = await request('/overview');
+    if (id !== renderId) return;
+    items.sort((a,b) => reviewPriority(a) - reviewPriority(b));
+    const counts = new Map();
+    let votes = 0, helpful = 0, checked = 0, reports = 0;
+    for (const item of items) {
+      counts.set(item.category, (counts.get(item.category) || 0) + 1);
+      votes += item.votes;
+      helpful += item.helpful;
+      reports += item.open_reports;
+      if (reviewState(item) === 'valid') checked++;
+    }
+    const filters = [
+      ['Усі', () => true],
+      ['До перевірки', a => reviewState(a) !== 'valid'],
+      ['Не допомогли', a => a.votes > a.helpful],
+      ['З неточностями', a => a.open_reports > 0],
+    ];
+    root.innerHTML = '<div class="summary-grid"><section class="panel coverage"><h2>Перевірені інструкції</h2>' +
+      '<strong>' + checked + ' <small>із ' + items.length + '</small></strong>' +
+      '<progress aria-label="Перевірено" value="' + checked + '" max="' + (items.length || 1) + '"></progress>' +
+      '<p>Потребують перевірки — ' + (items.length - checked) + '</p></section>' +
+      '<section class="panel categories-chart"><h2>За категоріями</h2>' +
+      ([...counts].sort((a,b) => b[1] - a[1]).map(([name,n]) =>
+        '<div><span>' + escapeText(name) + '</span><progress aria-label="' + escapeText(name) +
+        '" value="' + n + '" max="' + items.length + '"></progress><b>' + n + '</b></div>').join('') || '<p>Поки немає інструкцій</p>') +
+      '</section><section class="panel"><h2>Корисність</h2><strong>' + (votes ? Math.round(100 * helpful / votes) + '%' : '—') +
+      '</strong><p>' + (votes ? 'Позитивних оцінок — ' + helpful + ' із ' + votes : 'Ще немає оцінок') + '</p></section>' +
+      '<section class="panel"><h2>Відкриті неточності</h2><strong>' + reports + '</strong>' +
+      '<button class="inline-action" id="open-reports">До повідомлень ' + icon('arrow') + '</button></section></div>' +
+      '<div class="toolbar"><h2>Черга перевірки</h2><button class="button compact" id="export">' + icon('download') + 'Завантажити CSV</button></div>' +
+      '<div class="filter-row">' + filters.map(([name],i) => '<button class="filter" data-queue="' + i + '">' + name + '</button>').join('') +
+      '</div><div id="queue" aria-live="polite"></div>';
+    root.querySelector('#open-reports').onclick = () => openPage('reports');
+    const buttons = root.querySelectorAll('[data-queue]');
+    const download = root.querySelector('#export');
+    let visible;
+    function select(index) {
+      visible = items.filter(filters[index][1]);
+      buttons.forEach((button,i) => button.setAttribute('aria-pressed', String(i === index)));
+      download.disabled = !visible.length;
+      root.querySelector('#queue').innerHTML = visible.map(item =>
+        '<a data-article href="' + articleHref(item.id) + '"><span class="stack"><strong>' + escapeText(item.title) +
+        '</strong><small>' + escapeText(item.category) + ' · Версія ' + item.version +
+        (item.open_reports ? ' · Неточностей — ' + item.open_reports : '') +
+        (item.votes ? ' · Допомогла ' + item.helpful + ' із ' + item.votes : '') +
+        '</small></span>' + reviewLabel(item) + icon('arrow') + '</a>').join('') ||
+        '<p class="empty">За цим фільтром інструкцій немає.</p>';
+    }
+    buttons.forEach((button,i) => button.onclick = () => select(i));
+    select(0);
+    download.onclick = () => {
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(new Blob([overviewCsv(visible)], {type:'text/csv;charset=utf-8'}));
+      link.download = 'TechnoService-review-' + new Date().toISOString().slice(0,10) + '.csv';
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    };
+  } catch (error) {
+    if (id === renderId) errorBox(root, error);
+  }
+}
+
 function renderShell(label, contents, options = {}) {
   app.innerHTML = '<div class="shell"><aside class="sidebar">' + brand +
     (workspaceName ? '<div class="workspace-label"><span>Робочий простір</span><strong>' + escapeText(workspaceName) + '</strong></div>' : '') +
     '<button id="menu" class="button subtle icon-button" aria-label="Меню" aria-controls="sections" aria-expanded="false">' + icon('menu') + '</button>' +
     '<nav id="sections" aria-label="Розділи бази знань"><span class="nav-label">Робочий простір</span>' + navButton('articles', 'Інструкції', 'book') + navButton('saved', 'Збережені', 'bookmark') + navButton('recent', 'Нещодавні', 'history') + navButton('routes', 'Навчальні маршрути', 'route') +
     navButton('diagnostics', 'Підібрати рішення', 'pulse') +
-    (canEdit() ? '<span class="nav-label">Керування</span>' + navButton('archive', 'Архів', 'archive') + navButton('reports', 'Неточності', 'flag') : '') +
+    (canEdit() ? '<span class="nav-label">Керування</span>' + navButton('overview', 'Огляд бази', 'chart') + navButton('archive', 'Архів', 'archive') + navButton('reports', 'Неточності', 'flag') : '') +
     (currentUser.role === 'admin' ? navButton('users', 'Користувачі', 'users') : '') +
     '</nav>' + (publicDemo ? '<small class="demo-note"><strong>Деморежим</strong>Зміни зберігаються в цьому браузері.</small>' : '') +
     '<div class="sidebar-account"><span class="avatar" aria-hidden="true">' + escapeText(currentUser.name[0]) + '</span>' +
     '<span class="account-text"><strong>' + escapeText(currentUser.name) + '</strong><small>' + roles[currentUser.role] + '</small></span>' +
     '<button class="button subtle icon-button" id="logout" type="button" aria-label="Вийти" title="Вийти">' + icon('logout') + '</button></div></aside>' +
     '<div class="workspace"><header class="topbar"><div class="breadcrumbs"><span>База знань</span><span aria-hidden="true">/</span><span>' + label + '</span></div>' +
-    (options.create ? '<button class="button primary" id="create" type="button">' + icon('plus') + 'Створити інструкцію</button>' : '') +
-    '</header><main class="content" id="content">' + contents + '</main></div></div>';
+    '<div class="top-actions"><button id="effects" class="button icon-button" aria-pressed="' +
+    document.documentElement.classList.contains('solid') + '" title="Зменшити прозорість" aria-label="Зменшити прозорість">' + icon('layers') +
+    '</button><button id="updates" class="button icon-button" aria-label="Оновлення збережених" title="Оновлення збережених">' +
+    icon('bell') + '<span hidden></span></button>' +
+    (options.create ? '<button class="button primary" id="create" aria-label="Створити інструкцію" type="button">' + icon('plus') + '<span>Створити інструкцію</span></button>' : '') +
+    '</div></header><main class="content" id="content">' + contents + '</main></div></div>';
+  app.querySelector('#effects').onclick = event => {
+    const solid = document.documentElement.classList.toggle('solid');
+    event.currentTarget.setAttribute('aria-pressed', String(solid));
+    try { localStorage.setItem('techno.solid', String(solid)); } catch { /* In-memory preference only. */ }
+    notify(solid ? 'Прозорість зменшено' : 'Стандартний вигляд відновлено');
+  };
+  app.querySelector('#updates').onclick = () => refreshUpdates(true);
+  if (page !== 'detail') void refreshUpdates();
   const menu = app.querySelector('#menu');
   menu.addEventListener('click', () => {
     const open = menu.getAttribute('aria-expanded') !== 'true';
@@ -284,6 +476,7 @@ async function renderLocation() {
   const target = history.state?.section;
   if (target === 'diagnostics') renderDiagnostics();
   else if (target === 'routes') await renderLearningRoutes(id);
+  else if (target === 'overview' && canEdit()) await renderOverview(id);
   else if (target === 'reports' && canEdit()) await renderReports(id);
   else if (target === 'users' && currentUser.role === 'admin') await renderUsers(id);
   else renderLibrary(target === 'archive' && canEdit(), target === 'saved', target === 'recent');
@@ -496,6 +689,7 @@ function bindBookmarks(root, onChange = () => {}) {
       const label = button.querySelector('span');
       if (label) label.textContent = saved ? 'Збережено' : 'Зберегти';
       notify(saved ? 'Додано до збережених' : 'Прибрано зі збережених');
+      void refreshUpdates();
       void onChange();
     } catch (error) {
       if (button.isConnected) notify(error.message);
@@ -510,10 +704,12 @@ function renderCard(article) {
   return '<div class="article-card-group' + (!article.archived ? ' with-bookmark' : '') + '">' +
     '<a class="article-card" data-article href="' + articleHref(article.id) + '">' +
     '<div class="card-top"><span class="tile-icon ' + tone + '">' + icon(symbol) + '</span><span class="chip">' + escapeText(article.category) + '</span></div>' +
-    '<div class="card-text"><h3>' + escapeText(article.title) + '</h3><p>' +
+    '<div class="card-text"><h3>' + escapeText(article.title) +
+    (reviewState(article) === 'valid' ? '<span class="verified" title="Перевірено до ' + escapeText(formatDate(article.valid_until)) +
+      '">' + icon('check') + '<span class="visually-hidden"> Перевірено</span></span>' : '') + '</h3><p>' +
     escapeText(article.excerpt.split(/\s+(?:1\. |\- \[ \] )/)[0]) + '</p></div>' +
     '<div class="card-bottom">' + icon('history') + formatDate(article.updated_at) +
-    (article.changed ? '<strong>Нова версія</strong>' : '') + '</div></a>' +
+    ((article.changed || (article.saved && article.seen_version < article.version)) ? '<strong>Нова версія</strong>' : '') + '</div></a>' +
     (!article.archived ? bookmarkButton(article, true) : '') + '</div>';
 }
 
@@ -843,7 +1039,10 @@ async function renderDetail(articleId, id) {
       escapeText(devices[article.device] || 'Загальна інструкція') + '</dd></div><div><dt>Моделі</dt><dd>' +
       escapeText(article.model || 'Загальні дії для цього типу') + '</dd></div>' +
       (article.symptoms ? '<div><dt>Симптоми</dt><dd>' + escapeText(article.symptoms) + '</dd></div>' : '') + '</dl>' : '') +
-      renderInstructionBody(article) + '<div class="row detail-actions">' +
+      (article.archived ? '' : '<div class="review-line">' + reviewLabel(article) +
+        (article.reviewer ? '<span>' + escapeText(article.reviewer) + '</span>' : '') +
+        (canEdit() ? '<button id="review" class="inline-action">Підтвердити актуальність</button>' : '') + '</div>') +
+      renderInstructionBody(article) + (article.archived ? '' : feedbackPanel(article)) + '<div class="row detail-actions">' +
       '<button class="button" data-action="history">' + icon('history') + 'Історія версій</button>' +
       (!article.archived ? '<button class="button" data-action="report">' + icon('flag') + 'Повідомити про неточність</button>' : '') +
       (canEdit() && !article.archived ? '<button class="button" data-action="edit">' + icon('edit') + 'Редагувати</button>' : '') +
@@ -861,14 +1060,16 @@ async function renderDetail(articleId, id) {
         dialog.querySelector('input').select();
       }
     });
+    bindFeedback(content, article);
     bindChecklist(content, article);
     bindBookmarks(content);
     const fromDiagnosis = history.state?.fromDiagnosis;
     const fromSaved = history.state?.fromSaved;
     const fromRoute = history.state?.fromRoute;
-    const backTarget = history.state?.fromRecent ? 'recent' : fromRoute ? 'routes' : fromDiagnosis ? 'diagnostics' : fromSaved ? 'saved' : (article.archived ? 'archive' : 'articles');
+    const backTarget = history.state?.fromOverview && canEdit() ? 'overview' : history.state?.fromRecent ? 'recent' : fromRoute ? 'routes' : fromDiagnosis ? 'diagnostics' : fromSaved ? 'saved' : (article.archived ? 'archive' : 'articles');
     const back = content.querySelector('#back');
-    if (history.state?.fromRecent) back.textContent = 'До нещодавніх';
+    if (backTarget === 'overview') back.textContent = 'До огляду бази';
+    else if (history.state?.fromRecent) back.textContent = 'До нещодавніх';
     else if (fromRoute) back.textContent = 'До маршрутів';
     else if (fromDiagnosis) back.textContent = 'Повернутися до підбору';
     else if (fromSaved) back.textContent = 'До збережених';
@@ -877,6 +1078,14 @@ async function renderDetail(articleId, id) {
     content.querySelector('[data-action=report]')?.addEventListener('click', () => reportForm(article));
     content.querySelector('[data-action=history]').addEventListener('click', () => showVersions(article.id));
     content.querySelector('[data-action=archive]')?.addEventListener('click', () => archiveForm(article));
+    if (!article.archived && article.saved && article.seen_version < article.version) {
+      try {
+        await request('/articles/' + article.id + '/seen', 'PATCH', {version:article.version});
+      } catch (error) {
+        if (content.isConnected) notify(error.message);
+      }
+    }
+    if (content.isConnected) void refreshUpdates();
   } catch (error) {
     if (id !== renderId) return;
     app.querySelector('#content').innerHTML = '<p class="error" role="alert">' + escapeText(error.message) + '</p><button class="button" id="back">До списку інструкцій</button>';
@@ -1113,9 +1322,10 @@ app.addEventListener('click', event => {
   const link = event.target.closest('a[data-article]');
   if (link && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
     event.preventDefault();
-    go(publicDemo ? link.hash.slice(1) : link.pathname, {fromDiagnosis: link.hasAttribute('data-diagnosis'), fromSaved: page === 'saved', fromRecent: page === 'recent', fromRoute: page === 'routes'});
+    go(publicDemo ? link.hash.slice(1) : link.pathname, {fromOverview:page === 'overview', fromDiagnosis: link.hasAttribute('data-diagnosis'), fromSaved: page === 'saved', fromRecent: page === 'recent', fromRoute: page === 'routes'});
   }
 });
+window.addEventListener('focus', () => { if (!dialog.open) void refreshUpdates(); });
 window.addEventListener('popstate', () => {
   const token = takeInvitationToken();
   if (token) return renderInvitation(token);
@@ -1124,6 +1334,8 @@ window.addEventListener('popstate', () => {
 });
 
 async function start() {
+  try { document.documentElement.classList.toggle('solid', localStorage.getItem('techno.solid') === 'true'); }
+  catch { /* Storage may be disabled. */ }
   try {
     if (!publicDemo) {
       const config = await request('/config');
